@@ -40,6 +40,10 @@ typedef struct rv_global_config {
     rv_log_level log_level;
     char pid_file[RV_MAX_PATH];
     char stats_file[RV_MAX_PATH];
+    /* Auto hostlist: learn domains from failed TLS handshakes. */
+    int auto_hostlist;
+    char auto_hostlist_file[RV_MAX_PATH];
+    int auto_hostlist_ttl;
 } rv_global_config;
 
 typedef struct rv_tracking_config {

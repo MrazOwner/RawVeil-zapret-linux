@@ -984,8 +984,9 @@ int compile_one_profile(rv_engine *engine, const rv_config *cfg,
                profile_str(cfg, src->name, "filter_sni_exclude", ""));
     if (load_list_files(engine, profile,
                         profile_str(cfg, src->name, "lists",
-                                    profile_str(cfg, src->name,
-                                                "filter_lists", ""))) < 0) {
+                                    profile_str(cfg, src->name, "hostlist",
+                                                profile_str(cfg, src->name,
+                                                            "filter_lists", "")))) < 0) {
         return -1;
     }
     if (load_ip_list_files(engine, profile,

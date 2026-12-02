@@ -471,6 +471,10 @@ void rv_config_defaults(rv_config *cfg)
     cfg->global.send_interface[0] = '\0';
     cfg->global.tx_mark = RV_DEFAULT_TX_MARK;
     cfg->global.queue_num = 200;
+    cfg->global.auto_hostlist = 0;
+    rv_strlcpy(cfg->global.auto_hostlist_file,
+               sizeof(cfg->global.auto_hostlist_file), "auto_hostlist.txt");
+    cfg->global.auto_hostlist_ttl = 604800;
     cfg->global.auto_ttl = 1;
     rv_strlcpy(cfg->global.auto_ttl_targets,
                sizeof(cfg->global.auto_ttl_targets),
@@ -881,6 +885,17 @@ static int assign_global(rv_config *cfg, const char *key, const char *value)
         }
         cfg->global.tx_mark = (uint32_t)mark;
         return 0;
+    }
+    if (strcmp(key, "auto_hostlist") == 0) {
+        return parse_bool_setting(key, value, &cfg->global.auto_hostlist);
+    }
+    if (strcmp(key, "auto_hostlist_file") == 0) {
+        return set_string(cfg->global.auto_hostlist_file,
+                          sizeof(cfg->global.auto_hostlist_file), value);
+    }
+    if (strcmp(key, "auto_hostlist_ttl") == 0) {
+        return parse_int_setting(key, value, 10, 60, 31536000,
+                                 &cfg->global.auto_hostlist_ttl);
     }
     if (strcmp(key, "queue_num") == 0) {
         return parse_int_setting(key, value, 10, 1, 65535,
