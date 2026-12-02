@@ -7,6 +7,8 @@
 #   sudo ./tools/rvbench.sh --keep-logs     # keep per-config logs
 #   sudo ./tools/rvbench.sh -s my_sites.txt # custom site list
 #   sudo ./tools/rvbench.sh --no-flush      # do not run 'conntrack -F'
+#   sudo ./tools/rvbench.sh --save-best     # copy the winning config to
+#                                           # etc/presets/best.conf
 #
 # For each config: start daemon -> wait ready -> check sites -> stop daemon ->
 # remove leftovers.  One config failing never aborts the run, and cleanup runs
@@ -29,6 +31,7 @@ while [ $# -gt 0 ]; do
         --only) shift; ONLY=${1:-} ;;
         --keep-logs) KEEP_LOGS=1 ;;
         --no-flush) FLUSH=0 ;;
+        --save-best) SAVE_BEST=1 ;;
         -s|--sites) shift; SITES=${1:-} ;;
         -b|--bin) shift; BIN=${1:-} ;;
         -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
@@ -124,6 +127,9 @@ if [ "$BASELINE" = 1 ]; then
 fi
 
 ROWS=()
+BEST_CFG=""
+BEST_OK=-1
+top_ok() { printf '%s' "$1" | sed -n 's/.*ok_count=\([0-9]*\).*//p'; }
 while IFS= read -r cfg; do
     tag=$(printf '%s' "$cfg" | tr '/' '_')
     CURRENT=$tag
@@ -152,6 +158,11 @@ while IFS= read -r cfg; do
     echo "=== $cfg ==="
     run_check "$tag"
     ROWS+=("$cfg|$CHECK_STATS")
+    _ok=$(top_ok "$CHECK_STATS")
+    if [ -n "$_ok" ] && [ "$_ok" -gt "$BEST_OK" ]; then
+        BEST_OK=$_ok
+        BEST_CFG=$cfg
+    fi
     stop_daemon
     CURRENT=""
 done < <(collect_configs)
@@ -176,5 +187,17 @@ emit_row() {
 done
 [ -n "$BASE_LINE" ] && emit_row "$BASE_LINE"
 echo
+if [ "$SAVE_BEST" = 1 ] && [ -n "$BEST_CFG" ]; then
+    mkdir -p "$ROOT/etc/presets"
+    cp "$ROOT/$BEST_CFG" "$ROOT/etc/presets/best.conf"
+    {
+        for row in ${ROWS[@]:+"${ROWS[@]}"}; do
+            okc=$(top_ok "${row#*|}")
+            printf '%03d|%s\n' "${okc:-0}" "${row%%|*}"
+        done
+    } | sort -t'|' -k1,1nr | cut -d'|' -f2- >"$ROOT/etc/presets/best-ranking.txt"
+    echo "best: $BEST_CFG (ok=$BEST_OK)"
+    echo "saved: etc/presets/best.conf + etc/presets/best-ranking.txt"
+fi
 echo "logs: $OUTDIR   (--keep-logs keeps them)"
 echo "safety: nft delete table inet rawveil + conntrack -F after every run"
