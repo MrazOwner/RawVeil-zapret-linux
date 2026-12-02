@@ -900,6 +900,27 @@ int compile_one_profile(rv_engine *engine, const rv_config *cfg,
                            profile->desync_data_packets > 0 ||
                            profile->desync_data_bytes > 0) ? 1 : 0;
         }
+        profile->data_escalate = 0;
+        profile->data_slow_kbps = 32u;
+        profile->data_min_bytes = 200000ull;
+        {
+            const char *esc = profile_str(cfg, src->name, "data_escalate",
+                                          "false");
+            const char *slow = profile_str(cfg, src->name, "data_slow_kbps",
+                                           "32");
+            const char *mins = profile_str(cfg, src->name, "data_min_bytes",
+                                           "200000");
+
+            profile->data_escalate = (strcmp(esc, "true") == 0 ||
+                                      strcmp(esc, "yes") == 0 ||
+                                      strcmp(esc, "on") == 0 ||
+                                      strcmp(esc, "1") == 0);
+            profile->data_slow_kbps = (unsigned)strtoul(slow, NULL, 10);
+            profile->data_min_bytes = strtoull(mins, NULL, 10);
+            LOG_INFO("profile '%s': data_escalate=%d slow_kbps=%u min=%llu",
+                     src->name, profile->data_escalate,
+                     profile->data_slow_kbps, profile->data_min_bytes);
+        }
         profile->on_verified_capture = on_verified;
         if (on_verified && !profile->split_all &&
             profile->desync_data_packets == 0 &&
@@ -3395,6 +3416,9 @@ rv_flow_disposition rv_engine_on_packet(rv_engine *engine,
         (void)rv_tracker_init_dp(engine->tracker, &key, 1,
                                  profile->data_slow_kbps,
                                  profile->data_min_bytes);
+        LOG_INFO("dataphase: enabled profile=%s slow_kbps=%u min_bytes=%llu",
+                 profile->name, profile->data_slow_kbps,
+                 profile->data_min_bytes);
     }
 
     if (track_rc < 0) {
