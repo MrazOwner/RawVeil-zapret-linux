@@ -107,7 +107,7 @@ $(BUILD)/engine_test: tests/engine_test.c src/engine.c src/hostlist.c $(wildcard
                       src/config.c src/log.c src/packet.c \
                       include/*.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/engine_test.c \
-	      src/engine.c $(wildcard src/actions/*.c) src/tls_parser.c src/l7.c src/quic.c src/netbuild.c \
+	      src/engine.c src/hostlist.c $(wildcard src/actions/*.c) src/tls_parser.c src/l7.c src/quic.c src/netbuild.c \
 	      src/sender.c src/tracker.c src/config.c src/log.c src/packet.c \
 	      $(LDLIBS)
 
@@ -116,7 +116,7 @@ $(BUILD)/auto_rx_test: tests/auto_rx_test.c src/engine.c src/hostlist.c $(wildca
                         src/sender.c src/tracker.c src/config.c src/log.c \
                         src/packet.c include/*.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/auto_rx_test.c \
-	      src/engine.c $(wildcard src/actions/*.c) src/tls_parser.c src/l7.c src/quic.c src/netbuild.c \
+	      src/engine.c src/hostlist.c $(wildcard src/actions/*.c) src/tls_parser.c src/l7.c src/quic.c src/netbuild.c \
 	      src/sender.c src/tracker.c src/config.c src/log.c src/packet.c \
 	      $(LDLIBS)
 
@@ -131,7 +131,7 @@ $(BUILD)/strategies_test: tests/strategies_test.c src/engine.c src/hostlist.c $(
                           src/config.c src/log.c src/packet.c \
                           include/*.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/strategies_test.c \
-	      src/engine.c $(wildcard src/actions/*.c) src/tls_parser.c src/l7.c src/quic.c \
+	      src/engine.c src/hostlist.c $(wildcard src/actions/*.c) src/tls_parser.c src/l7.c src/quic.c \
 	      src/netbuild.c src/sender.c src/tracker.c src/config.c \
 	      src/log.c src/packet.c $(LDLIBS)
 
