@@ -1,0 +1,14 @@
+# YouTube / Google Video frontends and static assets.
+youtube.com
+*.youtube.com
+youtu.be
+*.youtu.be
+youtube-nocookie.com
+*.youtube-nocookie.com
+youtubei.googleapis.com
+googlevideo.com
+*.googlevideo.com
+ytimg.com
+*.ytimg.com
+ggpht.com
+*.ggpht.com

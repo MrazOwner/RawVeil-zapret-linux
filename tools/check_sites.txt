@@ -1,0 +1,24 @@
+# RawVeil checker: one domain per line, '#' starts a comment.
+# Add your own sites here freely.
+
+# YouTube
+www.youtube.com
+youtu.be
+i.ytimg.com
+# rr1---sn-4g5e6nez.googlevideo.com
+
+# Discord
+discord.com
+gateway.discord.gg
+cdn.discordapp.com
+
+# SoundCloud
+soundcloud.com
+api-v2.soundcloud.com
+i1.sndcdn.com
+
+# Google / misc
+www.google.com
+www.wikipedia.org
+www.cloudflare.com
+vk.com

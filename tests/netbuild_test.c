@@ -1,0 +1,300 @@
+#include "netbuild.h"
+#include "packet.h"
+
+#include <stdio.h>
+#include <string.h>
+
+static void set16(uint8_t *p, uint16_t v)
+{
+    p[0] = (uint8_t)(v >> 8);
+    p[1] = (uint8_t)(v & 0xffu);
+}
+
+static uint16_t get16(const uint8_t *p)
+{
+    return (uint16_t)(((uint16_t)p[0] << 8) | p[1]);
+}
+
+static uint32_t get32(const uint8_t *p)
+{
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+           ((uint32_t)p[2] << 8) | p[3];
+}
+
+static void set32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v >> 24);
+    p[1] = (uint8_t)(v >> 16);
+    p[2] = (uint8_t)(v >> 8);
+    p[3] = (uint8_t)(v & 0xffu);
+}
+
+static uint32_t sum16(const uint8_t *p, size_t len, uint32_t sum)
+{
+    size_t i;
+
+    for (i = 0; i + 1 < len; i += 2) {
+        sum += ((uint32_t)p[i] << 8) | p[i + 1];
+    }
+    if ((len & 1u) != 0) {
+        sum += (uint32_t)p[len - 1] << 8;
+    }
+    return sum;
+}
+
+static uint16_t fold(uint32_t sum)
+{
+    while ((sum >> 16) != 0) {
+        sum = (sum & 0xffffu) + (sum >> 16);
+    }
+    return (uint16_t)(~sum & 0xffffu);
+}
+
+static size_t build_ipv4_tcp(uint8_t *frame)
+{
+    const char *payload = "HELLO-WORLD!";
+    size_t payload_len = strlen(payload);
+    uint8_t *ip = frame + 14;
+    uint8_t *tcp = ip + 20;
+
+    memset(frame, 0, 256);
+    set16(frame + 12, 0x0800);
+    ip[0] = 0x45;
+    set16(ip + 2, (uint16_t)(20 + 32 + payload_len));
+    set16(ip + 4, 0x1111);
+    ip[8] = 64;
+    ip[9] = 6;
+    ip[12] = 10;
+    ip[15] = 1;
+    ip[16] = 1;
+    ip[19] = 4;
+    set16(tcp, 12345);
+    set16(tcp + 2, 443);
+    set32(tcp + 4, 1000);
+    set32(tcp + 8, 2000);
+    tcp[12] = 8 << 4;
+    tcp[13] = 0x18;
+    set16(tcp + 14, 65535);
+    memcpy(tcp + 32, payload, payload_len);
+    return 14 + 20 + 32 + payload_len;
+}
+
+static size_t build_ipv6_udp(uint8_t *frame)
+{
+    const char *payload = "TEST";
+    size_t payload_len = strlen(payload);
+    uint8_t *ip = frame + 14;
+    uint8_t *udp = ip + 40;
+
+    memset(frame, 0, 256);
+    set16(frame + 12, 0x86dd);
+    ip[0] = 0x60;
+    set16(ip + 4, (uint16_t)(8 + payload_len));
+    ip[6] = 17;
+    ip[7] = 64;
+    ip[8] = 0x20;
+    ip[9] = 0x01;
+    ip[24] = 0x20;
+    ip[25] = 0x01;
+    set16(udp, 5000);
+    set16(udp + 2, 50000);
+    set16(udp + 4, (uint16_t)(8 + payload_len));
+    memcpy(udp + 8, payload, payload_len);
+    return 14 + 40 + 8 + payload_len;
+}
+
+static size_t add_ipv6_hbh(uint8_t *frame, size_t len)
+{
+    uint8_t *ip = frame + 14;
+    uint16_t plen = get16(ip + 4);
+
+    memmove(ip + 48, ip + 40, (size_t)plen);
+    memset(ip + 40, 0, 8);
+    ip[6] = 0;       /* Hop-by-Hop */
+    ip[40] = 17;     /* next header: UDP */
+    ip[41] = 0;      /* 8-byte extension header */
+    set16(ip + 4, (uint16_t)(plen + 8));
+    return len + 8;
+}
+
+static int verify_ipv4_tcp_l3(const uint8_t *l3, size_t len,
+                              const uint8_t *payload, size_t payload_len)
+{
+    size_t ihl = (size_t)(l3[0] & 0x0fu) * 4u;
+    size_t tcp_len = get16(l3 + 2) - ihl;
+    size_t tcp_hdr = (size_t)(l3[ihl + 12] >> 4) * 4u;
+    uint32_t sum = sum16(l3 + 12, 8, 0);
+
+    if (len != ihl + tcp_len || fold(sum16(l3, ihl, 0)) != 0) {
+        return 0;
+    }
+    sum += 6;
+    sum += (uint32_t)tcp_len;
+    sum = sum16(l3 + ihl, tcp_len, sum);
+    return fold(sum) == 0 &&
+           tcp_hdr >= 20 && ihl + tcp_hdr + payload_len <= len &&
+           memcmp(l3 + ihl + tcp_hdr, payload, payload_len) == 0;
+}
+
+static int verify_ipv6_udp_l3(const uint8_t *l3, size_t len, size_t l4_off,
+                              const uint8_t *payload, size_t payload_len)
+{
+    uint16_t plen = get16(l3 + 4);
+    size_t udp_len = len - l4_off;
+    uint32_t sum = sum16(l3 + 8, 32, 0);
+
+    if (len != 40u + plen || l4_off + 8u + payload_len > len) {
+        return 0;
+    }
+    sum += (uint32_t)udp_len;
+    sum += 17;
+    sum = sum16(l3 + l4_off, udp_len, sum);
+    return fold(sum) == 0 &&
+           memcmp(l3 + l4_off + 8u, payload, payload_len) == 0;
+}
+
+int main(void)
+{
+    uint8_t orig[256];
+    uint8_t l3[512];
+    uint8_t frag[256];
+    size_t orig_len;
+    size_t l3_len;
+    size_t frag_len;
+    rv_packet pkt;
+    const uint8_t fake[] = "abcdef";
+    const uint8_t fake6[] = "FAKE!";
+    int failures = 0;
+
+    orig_len = build_ipv4_tcp(orig);
+    if (rv_packet_parse(&pkt, orig, orig_len) != 1) {
+        printf("FAIL: parse IPv4/TCP\n");
+        return 1;
+    }
+    if (rv_build_tcp_l3(orig, orig_len, &pkt, 2000, 3000, 0x10,
+                        fake, sizeof(fake) - 1, 3,
+                        l3, sizeof(l3), &l3_len) < 0) {
+        printf("FAIL: build IPv4/TCP L3\n");
+        failures++;
+    } else if (l3_len != 20 + 32 + sizeof(fake) - 1 ||
+               get16(l3 + 4) == 0x5256u ||
+               get32(l3 + 20 + 4) != 2000 ||
+               get32(l3 + 20 + 8) != 3000 ||
+               l3[20 + 13] != 0x10 ||
+               !verify_ipv4_tcp_l3(l3, l3_len, fake,
+                                   sizeof(fake) - 1)) {
+        printf("FAIL: IPv4/TCP L3 fields/checksum\n");
+        failures++;
+    } else if (rv_build_tcp_l3(orig, orig_len, &pkt, 1000, 2000, 0x04,
+                               NULL, 0, 0,
+                               l3, sizeof(l3), &l3_len) < 0 ||
+               l3[20 + 13] != 0x04 ||
+               rv_build_tcp_l3(orig, orig_len, &pkt, 999, 2000, 0x11,
+                               NULL, 0, 0,
+                               l3, sizeof(l3), &l3_len) < 0 ||
+               l3[20 + 13] != 0x11 ||
+               rv_build_tcp_l3(orig, orig_len, &pkt, 51000, 0, 0x02,
+                               NULL, 0, 0,
+                               l3, sizeof(l3), &l3_len) < 0 ||
+               l3[20 + 13] != 0x02) {
+        printf("FAIL: fake RST/FIN/SYN TCP flags\n");
+        failures++;
+    } else if (rv_build_tcp_l3(orig, orig_len, &pkt, 2000, 3000, 0x10,
+                               fake, sizeof(fake) - 1, 3,
+                               l3, sizeof(l3), &l3_len) < 0 ||
+               rv_tcp_set_window(l3, l3_len, &pkt, 8) < 0 ||
+               get16(l3 + 20 + 14) != 8 ||
+               !verify_ipv4_tcp_l3(l3, l3_len, fake,
+                                   sizeof(fake) - 1)) {
+        printf("FAIL: TCP window on L3\n");
+        failures++;
+    } else if (rv_tcp_set_urgent(l3, l3_len, &pkt, 123) < 0 ||
+               (l3[20 + 13] & 0x20u) == 0 ||
+               get16(l3 + 20 + 18) != 123 ||
+               !verify_ipv4_tcp_l3(l3, l3_len, fake,
+                                   sizeof(fake) - 1)) {
+        printf("FAIL: TCP URG option on L3\n");
+        failures++;
+    } else if (rv_tcp_add_md5_option(l3, &l3_len, sizeof(l3), &pkt) < 0 ||
+               l3_len != 20 + 52 + sizeof(fake) - 1 ||
+               get16(l3 + 2) != l3_len ||
+               (l3[20 + 12] >> 4) != 13 ||
+               !verify_ipv4_tcp_l3(l3, l3_len, fake,
+                                   sizeof(fake) - 1)) {
+        printf("FAIL: TCP MD5 option on L3\n");
+        failures++;
+    }
+
+    orig_len = build_ipv6_udp(orig);
+    if (rv_packet_parse(&pkt, orig, orig_len) != 1) {
+        printf("FAIL: parse IPv6/UDP\n");
+        return 1;
+    }
+    if (rv_build_udp_l3(orig, orig_len, &pkt, fake6,
+                        sizeof(fake6) - 1, 1,
+                        l3, sizeof(l3), &l3_len) < 0) {
+        printf("FAIL: build IPv6/UDP L3\n");
+        failures++;
+    } else if (l3_len != 40 + 8 + sizeof(fake6) - 1 ||
+               get16(l3 + 4) != 8 + sizeof(fake6) - 1 ||
+               (get32(l3) & 0xFFFFFu) == 0x5256u ||
+               l3[7] != 1 ||
+               !verify_ipv6_udp_l3(l3, l3_len, 40, fake6,
+                                   sizeof(fake6) - 1)) {
+        printf("FAIL: IPv6/UDP L3 fields/checksum\n");
+        failures++;
+    }
+
+    orig_len = add_ipv6_hbh(orig, orig_len);
+    if (rv_packet_parse(&pkt, orig, orig_len) != 1 ||
+        pkt.l3_hdr_len != 48 || pkt.proto != 17 ||
+        pkt.l4_off != 14 + 48 || pkt.payload_len != 4 ||
+        !pkt.has_ports) {
+        printf("FAIL: IPv6 Hop-by-Hop parsing\n");
+        failures++;
+    } else if (rv_build_udp_l3(orig, orig_len, &pkt, fake6,
+                               sizeof(fake6) - 1, 0,
+                               l3, sizeof(l3), &l3_len) < 0 ||
+               l3_len != 48 + 8 + sizeof(fake6) - 1 ||
+               get16(l3 + 4) != l3_len - 40 ||
+               !verify_ipv6_udp_l3(l3, l3_len, 48, fake6,
+                                   sizeof(fake6) - 1)) {
+        printf("FAIL: IPv6 extension-header L3 build\n");
+        failures++;
+    }
+
+    orig_len = build_ipv6_udp(orig);
+    if (rv_packet_parse(&pkt, orig, orig_len) != 1) {
+        printf("FAIL: reparse plain IPv6/UDP\n");
+        return 1;
+    }
+    if (rv_build_udp_l3(orig, orig_len, &pkt, fake6,
+                        sizeof(fake6) - 1, 0,
+                        l3, sizeof(l3), &l3_len) < 0 ||
+        rv_build_ip_fragment_l3(l3, l3_len, &pkt, 0, 8, 1,
+                                0x1234u, frag, sizeof(frag),
+                                &frag_len) < 0) {
+        printf("FAIL: build IPv6 L3 fragment\n");
+        failures++;
+    } else if (frag_len != 40 + 8 + 8 || frag[6] != 44 ||
+               get16(frag + 4) != 8 + 8 ||
+               frag[40] != 17 ||
+               (get16(frag + 40 + 2) & 0x0001u) == 0) {
+        printf("FAIL: IPv6 L3 fragment headers\n");
+        failures++;
+    }
+
+    if (rv_build_tcp_l3(orig, orig_len, &pkt, 1, 1, 0,
+                        fake, sizeof(fake) - 1, 0,
+                        l3, 10, &l3_len) == 0) {
+        printf("FAIL: undersized L3 buffer accepted\n");
+        failures++;
+    }
+
+    if (failures != 0) {
+        printf("%d netbuild test(s) failed\n", failures);
+        return 1;
+    }
+    printf("all netbuild tests passed\n");
+    return 0;
+}

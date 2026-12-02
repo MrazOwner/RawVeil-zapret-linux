@@ -1,0 +1,13 @@
+# Discord / Discord CDN and gateway domains
+discord.com
+*.discord.com
+discord.*
+discordapp.com
+*.discordapp.com
+discordapp.net
+*.discordapp.net
+discord.gg
+*.discord.gg
+discord.media
+discordcdn.com
+discordstatus.com

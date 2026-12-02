@@ -1,0 +1,418 @@
+#include "config.h"
+#include "packet.h"
+#include "strategies.h"
+#include "tls_parser.h"
+
+#include <stdio.h>
+#include <string.h>
+
+static int failures;
+
+static void check(int condition, const char *name)
+{
+    if (condition) {
+        printf("ok:   %s\n", name);
+    } else {
+        printf("FAIL: %s\n", name);
+        failures++;
+    }
+}
+
+static void put16(uint8_t *p, uint16_t v)
+{
+    p[0] = (uint8_t)(v >> 8);
+    p[1] = (uint8_t)(v & 0xffu);
+}
+
+static void put24(uint8_t *p, size_t v)
+{
+    p[0] = (uint8_t)((v >> 16) & 0xffu);
+    p[1] = (uint8_t)((v >> 8) & 0xffu);
+    p[2] = (uint8_t)(v & 0xffu);
+}
+
+static size_t build_client_hello(uint8_t *buf, size_t bufsz,
+                                 const char *hostname)
+{
+    size_t p = 5;
+    size_t hs_start = p;
+    size_t body_start;
+    size_t ext_total;
+    size_t ext_data;
+    size_t ext_len_pos;
+    size_t host_len = strlen(hostname);
+
+    if (bufsz < 128 + host_len) {
+        return 0;
+    }
+    memset(buf, 0, bufsz);
+    buf[0] = 0x16;
+    buf[1] = 0x03;
+    buf[2] = 0x01;
+    p += 4;
+    body_start = p;
+    put16(buf + p, 0x0303);
+    p += 2;
+    for (int i = 0; i < 32; i++) {
+        buf[p++] = (uint8_t)(i + 1);
+    }
+    buf[p++] = 0;
+    put16(buf + p, 2);
+    p += 2;
+    put16(buf + p, 0x1301);
+    p += 2;
+    buf[p++] = 1;
+    buf[p++] = 0;
+
+    ext_total = p;
+    p += 2;
+    ext_data = p;
+    put16(buf + p, 0x0000);
+    p += 2;
+    ext_len_pos = p;
+    p += 2;
+    put16(buf + p, (uint16_t)(1 + 2 + host_len));
+    p += 2;
+    buf[p++] = 0;
+    put16(buf + p, (uint16_t)host_len);
+    p += 2;
+    memcpy(buf + p, hostname, host_len);
+    p += host_len;
+    put16(buf + ext_len_pos, (uint16_t)(p - (ext_len_pos + 2)));
+    put16(buf + ext_total, (uint16_t)(p - ext_data));
+
+    buf[hs_start] = 0x01;
+    put24(buf + hs_start + 1, p - body_start);
+    put16(buf + 3, (uint16_t)(p - 5));
+    return p;
+}
+
+static size_t make_tcp_frame(uint8_t *frame, uint16_t dport,
+                             const uint8_t *payload, size_t payload_len,
+                             uint32_t seq, uint32_t ack)
+{
+    uint8_t *ip = frame + 14;
+    uint8_t *tcp = ip + 20;
+
+    memset(frame, 0, 768);
+    put16(frame + 12, 0x0800);
+    ip[0] = 0x45;
+    put16(ip + 2, (uint16_t)(20 + 20 + payload_len));
+    put16(ip + 4, 0x2222);
+    ip[8] = 64;
+    ip[9] = 6;
+    ip[12] = 10;
+    ip[15] = 1;
+    ip[16] = 1;
+    ip[19] = 2;
+    put16(tcp, 44444);
+    put16(tcp + 2, dport);
+    tcp[4] = (uint8_t)(seq >> 24);
+    tcp[5] = (uint8_t)(seq >> 16);
+    tcp[6] = (uint8_t)(seq >> 8);
+    tcp[7] = (uint8_t)seq;
+    tcp[8] = (uint8_t)(ack >> 24);
+    tcp[9] = (uint8_t)(ack >> 16);
+    tcp[10] = (uint8_t)(ack >> 8);
+    tcp[11] = (uint8_t)ack;
+    tcp[12] = 5 << 4;
+    tcp[13] = 0x18;
+    put16(tcp + 14, 65535);
+    memcpy(tcp + 20, payload, payload_len);
+    return 14 + 20 + 20 + payload_len;
+}
+
+static size_t make_udp_frame(uint8_t *frame, uint16_t dport,
+                             const uint8_t *payload, size_t payload_len)
+{
+    uint8_t *ip = frame + 14;
+    uint8_t *udp = ip + 20;
+
+    memset(frame, 0, 256);
+    put16(frame + 12, 0x0800);
+    ip[0] = 0x45;
+    put16(ip + 2, (uint16_t)(20 + 8 + payload_len));
+    put16(ip + 4, 0x3333);
+    ip[8] = 64;
+    ip[9] = 17;
+    ip[12] = 10;
+    ip[15] = 1;
+    ip[16] = 1;
+    ip[19] = 2;
+    put16(udp, 5000);
+    put16(udp + 2, dport);
+    put16(udp + 4, (uint16_t)(8 + payload_len));
+    memcpy(udp + 8, payload, payload_len);
+    return 14 + 20 + 8 + payload_len;
+}
+
+int main(void)
+{
+    rv_config cfg;
+    rv_engine *engine;
+    rv_engine_stats before;
+    rv_engine_stats after;
+    rv_packet pkt;
+    rv_flow_key key;
+    uint8_t hello[512];
+    uint8_t frame[768];
+    uint8_t qframe[1600];
+    uint8_t quic[1200];
+    uint8_t stun[20];
+    size_t hello_len;
+    size_t frame_len;
+    char err[256];
+    int i;
+
+    rv_config_defaults(&cfg);
+    if (rv_config_load(&cfg, "tests/engine_test.conf", 1) < 0) {
+        printf("FAIL: cannot load tests/engine_test.conf\n");
+        rv_config_free(&cfg);
+        return 1;
+    }
+    err[0] = '\0';
+    engine = rv_engine_create_offline(&cfg, ".", err, sizeof(err));
+    if (engine == NULL) {
+        printf("FAIL: offline engine: %s\n", err);
+        rv_config_free(&cfg);
+        return 1;
+    }
+
+    hello_len = build_client_hello(hello, sizeof(hello), "another.test");
+    frame_len = make_tcp_frame(frame, 443, hello, hello_len, 1000, 2000);
+    check(rv_packet_parse(&pkt, frame, frame_len) == 1,
+          "parse TLS/TCP frame");
+    memset(&key, 0, sizeof(key));
+    key.family = pkt.family;
+    key.proto = pkt.proto;
+    memcpy(key.src, pkt.src, 4);
+    memcpy(key.dst, pkt.dst, 4);
+    key.sport = pkt.sport;
+    key.dport = pkt.dport;
+
+    rv_engine_get_stats(engine, &before);
+    check(rv_engine_on_packet(engine, &pkt, frame, frame_len) ==
+              RV_FLOW_DISPOSITION_CAPTURE,
+          "handle TLS ClientHello (handshake pending -> CAPTURE)");
+    rv_engine_get_stats(engine, &after);
+    check(after.strategy_packets == before.strategy_packets + 1,
+          "TCP strategy applied once");
+    check(after.injected_frames >= before.injected_frames + 2,
+          "multisplit emitted segments");
+    check(rv_engine_tracker_count(engine) == 1, "TCP flow tracked");
+    {
+        rv_tracker_view view;
+
+        check(rv_engine_flow_view(engine, &key, &view) == 1 &&
+              view.profile_index >= 0 && view.stage == 1 &&
+              view.stage_deadline_ms != 0,
+              "stage 1 locked with an armed timer");
+    }
+
+    rv_engine_get_stats(engine, &before);
+    check(rv_engine_on_packet(engine, &pkt, frame, frame_len) ==
+              RV_FLOW_DISPOSITION_CAPTURE,
+          "handle retransmitted ClientHello");
+    rv_engine_get_stats(engine, &after);
+    check(after.strategy_packets == before.strategy_packets,
+          "strategy not repeated for handled flow");
+    check(after.injected_frames > before.injected_frames,
+          "handled flow is re-emitted");
+
+    /*
+     * Retransmit storm protection: re-splitting a retransmitted ClientHello is
+     * bounded, after which the original in-order payload is emitted as a
+     * single frame so the handshake can complete.
+     */
+    {
+        int saw_single = 0;
+        int k;
+
+        for (k = 0; k < 4; k++) {
+            uint64_t delta;
+
+            rv_engine_get_stats(engine, &before);
+            check(rv_engine_on_packet(engine, &pkt, frame, frame_len) ==
+                      RV_FLOW_DISPOSITION_CAPTURE,
+                  "handle ClientHello retransmit (bounded re-split)");
+            rv_engine_get_stats(engine, &after);
+            delta = after.injected_frames - before.injected_frames;
+            if (delta == 1) {
+                saw_single = 1;
+            }
+        }
+        check(saw_single, "re-split budget exhausted -> original ClientHello");
+        check(after.resplit_capped >= 1, "re-split budget counter");
+    }
+
+    {
+        uint8_t data[64];
+
+        memset(data, 0x5a, sizeof(data));
+        frame_len = make_tcp_frame(frame, 443, data, sizeof(data),
+                                   5000, 6000);
+        check(rv_packet_parse(&pkt, frame, frame_len) == 1,
+              "parse TLS application-data frame");
+        rv_engine_get_stats(engine, &before);
+        check(rv_engine_on_packet(engine, &pkt, frame, frame_len) ==
+                  RV_FLOW_DISPOSITION_CAPTURE,
+              "handle TLS application data");
+        rv_engine_get_stats(engine, &after);
+        check(after.injected_frames == before.injected_frames + 2,
+              "data-phase desync emits two segments");
+    }
+
+    /* A more specific filter_sni profile (strategy=none) must win over the
+     * broad TCP/443 profile and must not split the ClientHello. */
+    hello_len = build_client_hello(hello, sizeof(hello), "engine.test");
+    frame_len = make_tcp_frame(frame, 443, hello, hello_len, 3000, 4000);
+    frame[14 + 20] = 0xad;
+    frame[14 + 21] = 0x01;
+    check(rv_packet_parse(&pkt, frame, frame_len) == 1,
+          "parse SNI-specific frame");
+    rv_engine_get_stats(engine, &before);
+    check(rv_engine_on_packet(engine, &pkt, frame, frame_len) ==
+              RV_FLOW_DISPOSITION_CAPTURE,
+          "handle SNI-specific ClientHello");
+    rv_engine_get_stats(engine, &after);
+    check(after.strategy_packets == before.strategy_packets,
+          "SNI-specific strategy=none selected");
+    check(after.injected_frames == before.injected_frames + 1,
+          "strategy=none emits only the original");
+
+    memset(stun, 0, sizeof(stun));
+    stun[1] = 0x01;
+    stun[4] = 0x21;
+    stun[5] = 0x12;
+    stun[6] = 0xa4;
+    stun[7] = 0x42;
+    frame_len = make_udp_frame(frame, 50010, stun, sizeof(stun));
+    check(rv_packet_parse(&pkt, frame, frame_len) == 1,
+          "parse STUN/UDP frame");
+
+    for (i = 0; i < 3; i++) {
+        rv_flow_disposition disposition;
+
+        rv_engine_get_stats(engine, &before);
+        disposition = rv_engine_on_packet(engine, &pkt, frame, frame_len);
+        rv_engine_get_stats(engine, &after);
+        if (i < 2) {
+            check(disposition == RV_FLOW_DISPOSITION_CAPTURE,
+                  "UDP session stays captured during the freeze window");
+            check(after.strategy_packets == before.strategy_packets + 1,
+                  "fake_session applied during freeze window");
+            check(after.injected_frames == before.injected_frames + 3,
+                  "fake_session emitted fakes + original");
+        } else {
+            check(disposition == RV_FLOW_DISPOSITION_BYPASS,
+                  "frozen UDP session is handed back to the kernel");
+            check(after.strategy_packets == before.strategy_packets,
+                  "fake_session frozen after threshold");
+            check(after.injected_frames == before.injected_frames + 1,
+                  "frozen flow only re-emits original");
+        }
+    }
+
+    /* No matching profile in redirect mode must pass the frame through. */
+    frame_len = make_tcp_frame(frame, 446, hello, 16, 5000, 6000);
+    check(rv_packet_parse(&pkt, frame, frame_len) == 1,
+          "parse unhandled TCP frame");
+    rv_engine_get_stats(engine, &before);
+    check(rv_engine_on_packet(engine, &pkt, frame, frame_len) ==
+              RV_FLOW_DISPOSITION_BYPASS,
+          "unhandled frame passed through");
+    rv_engine_get_stats(engine, &after);
+    check(after.passthrough_frames == before.passthrough_frames + 1 &&
+          after.injected_frames == before.injected_frames + 1,
+          "raw passthrough emitted one frame");
+
+    /* QUIC Initial → quic_fragment emits two IP fragments, no duplicate. */
+    memset(quic, 0, sizeof(quic));
+    quic[0] = 0xc0;
+    quic[1] = 0;
+    quic[2] = 0;
+    quic[3] = 0;
+    quic[4] = 1;
+    quic[5] = 8;
+    for (i = 0; i < 8; i++) {
+        quic[6 + i] = (uint8_t)(i + 1);
+    }
+    quic[14] = 0;
+    quic[15] = 0;
+    quic[16] = 0x40u | (((sizeof(quic) - 18u) >> 8) & 0x3fu);
+    quic[17] = (uint8_t)((sizeof(quic) - 18u) & 0xffu);
+    quic[18] = 0;
+    frame_len = make_udp_frame(qframe, 443, quic, sizeof(quic));
+    check(rv_packet_parse(&pkt, qframe, frame_len) == 1,
+          "parse QUIC/UDP frame");
+    rv_engine_get_stats(engine, &before);
+    check(rv_engine_on_packet(engine, &pkt, qframe, frame_len) ==
+              RV_FLOW_DISPOSITION_CAPTURE,
+          "handle QUIC Initial");
+    rv_engine_get_stats(engine, &after);
+    check(after.strategy_packets == before.strategy_packets + 1,
+          "quic_fragment strategy applied");
+    check(after.fragmented_packets == before.fragmented_packets + 1,
+          "QUIC datagram fragmented");
+    check(after.injected_frames == before.injected_frames + 2,
+          "quic_fragment emitted two fragments");
+
+    /*
+     * fake_sni must work when the ClientHello record is incomplete: a large
+     * (Chrome-like) ClientHello spans several TCP segments, so the captured
+     * payload is only the first part of the TLS record.  The length-changing
+     * rebuild cannot handle that; the in-place SNI substitution must still
+     * produce the fake frames.
+     */
+    {
+        uint8_t big[4096];
+        rv_tls_rebuild_options opts;
+        rv_tls_info partial;
+        int big_len;
+        size_t cut;
+
+        memset(&opts, 0, sizeof(opts));
+        opts.padding_max = 64;
+        hello_len = build_client_hello(hello, sizeof(hello), "fake.test");
+        big_len = rv_tls_rebuild_client_hello(hello, hello_len, &opts, big,
+                                              sizeof(big));
+        check(big_len > (int)hello_len, "padding grows fake.test ClientHello");
+        /* Cut inside the padding: record incomplete, SNI still present. */
+        cut = (size_t)big_len - 8;
+        check(rv_tls_parse_client_hello(big, cut, &partial) == 1 &&
+              partial.has_sni &&
+              partial.sni_offset + partial.sni_len <= cut,
+              "partial record still exposes the SNI");
+        frame_len = make_tcp_frame(frame, 443, big, cut, 7000, 8000);
+        /* Distinct flow (the previous TCP tests used source port 44444). */
+        frame[14 + 20] = 0x12;
+        frame[14 + 21] = 0x34;
+        check(rv_packet_parse(&pkt, frame, frame_len) == 1,
+              "parse partial ClientHello segment");
+        rv_engine_get_stats(engine, &before);
+        check(rv_engine_on_packet(engine, &pkt, frame, frame_len) ==
+                  RV_FLOW_DISPOSITION_CAPTURE,
+              "handle partial ClientHello with fake_sni");
+        rv_engine_get_stats(engine, &after);
+        /* 2 fakes + 2 split segments; without the in-place fallback only the
+         * split would be emitted (2 frames). */
+        check(after.injected_frames >= before.injected_frames + 4,
+              "fake frames sent for a partial ClientHello record");
+    }
+
+    check(rv_engine_tracker_count(engine) == 6, "TCP and UDP flows tracked");
+    rv_engine_get_stats(engine, &after);
+    /* 8 original matches + 4 bounded-retransmit calls + 1 partial hello. */
+    check(after.matched_packets == 13, "matched packet counter");
+    check(after.send_errors == 0, "no offline send errors");
+
+    rv_engine_destroy(engine);
+    rv_config_free(&cfg);
+
+    if (failures != 0) {
+        printf("%d engine test(s) failed\n", failures);
+        return 1;
+    }
+    printf("all engine tests passed\n");
+    return 0;
+}

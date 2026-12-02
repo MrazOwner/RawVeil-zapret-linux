@@ -1,0 +1,201 @@
+/* TCP split actions: multisplit/disorder, split-pos, split-rev,
+ * seqovl, seqovl-sni. */
+
+#include "actions_internal.h"
+
+
+
+int build_tcp_plan(const rv_compiled_profile *profile, size_t split_pos,
+                          size_t payload_len, rv_tcp_plan *plan)
+{
+    size_t boundaries[RV_MAX_SEGMENTS + 1];
+    size_t segments = (size_t)profile->segments;
+    size_t i;
+    size_t step;
+
+    if (plan == NULL || payload_len < 2 || split_pos == 0 ||
+        split_pos >= payload_len) {
+        return -1;
+    }
+    memset(plan, 0, sizeof(*plan));
+    boundaries[0] = 0;
+
+    if (profile->split_extra_one && segments == 2 && split_pos > 1) {
+        /*
+         * Zapret-style multidisorder: split at byte 1 and at the middle of
+         * the SNI, then emit the three parts in reverse order:
+         *   3 (tail), 2 (SNI tail), 1 (first byte).
+         */
+        segments = 3;
+        boundaries[1] = 1;
+        boundaries[2] = split_pos;
+        boundaries[3] = payload_len;
+    } else {
+        boundaries[1] = split_pos;
+        if (segments > 2) {
+            for (i = 2; i < segments; i++) {
+                size_t offset = ((payload_len - split_pos) * (i - 1)) /
+                                (segments - 1);
+
+                boundaries[i] = split_pos + offset;
+                if (boundaries[i] <= boundaries[i - 1] ||
+                    boundaries[i] >= payload_len) {
+                    return -1;
+                }
+            }
+        }
+        boundaries[segments] = payload_len;
+    }
+
+    for (step = 0; step < segments; step++) {
+        size_t start;
+        size_t end;
+
+        /*
+         * Normal order is 0,1,...; reverse order sends the tail before the
+         * head.  A receiver's TCP stack reassembles both; a stateless DPI
+         * that only inspects the first segment sees a non-TLS-looking tail
+         * first and may skip the flow.
+         */
+        i = profile->split_reverse ? (segments - 1 - step) : step;
+        start = boundaries[i];
+        end = boundaries[i + 1];
+        if (segments == 2 && i == 1 && profile->seqovl > 0) {
+            size_t overlap = (size_t)profile->seqovl;
+
+            start = overlap < split_pos ? split_pos - overlap : 0;
+        }
+        plan->start[plan->count] = start;
+        plan->end[plan->count] = end;
+        plan->logical[plan->count] = i;
+        plan->count++;
+    }
+    return 0;
+}
+
+/* Emit plan segments [from, to); keeps PSH only on the final segment. */
+int emit_tcp_plan(rv_engine *engine, const rv_tcp_plan *plan,
+                         size_t from, size_t to, const uint8_t *frame,
+                         size_t frame_len, const rv_packet *pkt)
+{
+    size_t k;
+
+    for (k = from; k < to && k < plan->count; k++) {
+        uint8_t flags = pkt->tcp_flags;
+
+        if (plan->logical[k] + 1 < plan->count) {
+            flags &= (uint8_t)~0x08u; /* clear PSH */
+        }
+        if (send_tcp_chunks(engine, frame, frame_len, pkt,
+                            pkt->tcp_seq + (uint32_t)plan->start[k],
+                            pkt->tcp_ack, flags,
+                            frame + pkt->payload_off + plan->start[k],
+                            plan->end[k] - plan->start[k], 0) < 0) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+/* Split the TCP payload according to the profile plan (normal/reverse order). */
+int send_tcp_splits(rv_engine *engine,
+                           const rv_compiled_profile *profile,
+                           size_t split_pos,
+                           const uint8_t *frame, size_t frame_len,
+                           const rv_packet *pkt)
+{
+    rv_tcp_plan plan;
+
+    if (build_tcp_plan(profile, split_pos, pkt->payload_len, &plan) < 0) {
+        return -1;
+    }
+    return emit_tcp_plan(engine, &plan, 0, plan.count, frame, frame_len, pkt);
+}
+
+/*
+ * Offset of the middle of the second-level domain inside a hostname:
+ * "www.youtube.com" -> 4 + 3 (middle of "youtube").
+ */
+size_t sni_midsld_offset(const char *host)
+{
+    const char *labels[8];
+    size_t count = 0;
+    const char *p = host;
+    const char *sld;
+    size_t sld_len;
+    size_t tld_len;
+
+    if (host == NULL || *host == '\0') {
+        return 0;
+    }
+    labels[count++] = p;
+    while (*p != '\0' && count < 8) {
+        if (*p == '.') {
+            labels[count++] = p + 1;
+        }
+        p++;
+    }
+    if (count < 2) {
+        return strlen(host) / 2;
+    }
+    sld = labels[count - 2];
+    tld_len = strlen(labels[count - 1]);
+    sld_len = strlen(sld);
+    if (sld_len <= tld_len + 1) {
+        return (size_t)(sld - host) + sld_len / 2;
+    }
+    sld_len -= tld_len + 1; /* strip ".tld" */
+    return (size_t)(sld - host) + sld_len / 2;
+}
+
+/*
+ * --seqovl-fake: emit a fake prefix of N bytes with seq == orig_seq - N so the
+ * server discards it (outside the receive window) while the DPI still parses
+ * a plausible record head.  --fooling / --ttl apply exactly as for fakes.
+ */
+int send_seqovl_fake_prefix(rv_engine *engine,
+                            const rv_compiled_profile *profile,
+                            const uint8_t *frame, size_t frame_len,
+                            const rv_packet *pkt)
+{
+    size_t n = (size_t)profile->seqovl_fake;
+    size_t max_payload = tcp_max_payload(engine, pkt);
+    uint8_t flags = profile->fake_flags != 0 ? (uint8_t)profile->fake_flags
+                                             : pkt->tcp_flags;
+
+    if (n > pkt->payload_len) {
+        n = pkt->payload_len;
+    }
+    if (n > max_payload) {
+        n = max_payload;
+    }
+    if (n == 0) {
+        return 0;
+    }
+    if (tx_add_tcp(engine, frame, frame_len, pkt,
+                   pkt->tcp_seq - (uint32_t)n, pkt->tcp_ack, flags,
+                   frame + pkt->payload_off, n,
+                   effective_fake_ttl(engine, profile)) < 0) {
+        return -1;
+    }
+    if (engine->tx_count > 0) {
+        uint8_t *buf = engine->tx_bufs[engine->tx_count - 1];
+        size_t len = engine->tx_frames[engine->tx_count - 1].len;
+
+        if (profile->fake_md5sig &&
+            rv_tcp_add_md5_option(buf, &len, RV_MAX_FRAME, pkt) == 0) {
+            engine->tx_frames[engine->tx_count - 1].len = len;
+        }
+        if (profile->fake_ts_offset != 0) {
+            (void)rv_tcp_shift_timestamp(buf, len, pkt,
+                                         (int32_t)profile->fake_ts_offset);
+        }
+        if (profile->fake_bad_checksum) {
+            buf[pkt->l3_hdr_len + 16] = 0;
+            buf[pkt->l3_hdr_len + 17] = 0;
+        }
+    }
+    LOG_DEBUG("profile '%s': seqovl-fake prefix %zu bytes (seq-%zu)",
+              profile->name, n, n);
+    return 0;
+}
