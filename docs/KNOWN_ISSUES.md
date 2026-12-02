@@ -36,3 +36,26 @@ Rule: one item per commit, each fix ships with a regression test and a green
 - The old WARP/AmneziaWG binary in `/usr/local/bin/rawveil` must be replaced by
   `build/rawveil`; otherwise stale policy-routing can break single sites until
   a reboot.
+
+## TLS-hijack (перехват сертификата)
+
+Если провайдер подменяет сертификат (наблюдалось на SoundCloud), RawVeil помочь
+не может: ни split, ни fake не меняют того, что TLS-сессия завершается чужим
+ключом. Лечение только на уровне DNS: `--dns-doh` / `--dns-dot` (включают
+`strict=1` и `block_plain=1`), чтобы браузер не попадал на перехватчик. Если
+перехват идёт по IP, нужен туннель.
+
+## auto hostlist по умолчанию выключен
+
+`[global] auto_hostlist = false` — сознательное решение: фича пишет файл и
+меняет выбор профиля, поэтому включается явно. Для работы нужны все три ключа:
+`auto_hostlist`, `auto_hostlist_profile` (имя профиля-приёмника) и права на
+запись `auto_hostlist_file`.
+
+## Обучение без применения
+
+`auto_hostlist` запоминает домены на терминальном `RST`/timeout. Сквозной тест
+«обучение → выбор профиля» пока отсутствует: модуль (`hostlist_test`, 25
+проверок) и стадийная машина покрыты, но связка `flow_advance` + `find_profile`
+проверена только по логам.
+

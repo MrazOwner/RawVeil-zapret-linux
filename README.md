@@ -222,6 +222,28 @@ args = --desync=multisplit --split-pos=middle --split-rev --splits=2 --seqovl=65
 on_verified = bypass
 ```
 
+### Быстрый старт: autohostlist за 5 строк
+
+```ini
+[global]
+auto_hostlist = true
+auto_hostlist_profile = auto_tls
+
+[profile.auto_tls]
+enabled = true
+filter_proto = tcp
+filter_ports = 443
+filter_l7 = tls
+args = --desync=multisplit --split-pos=1 --splits=2
+on_verified = bypass
+on_rst = next
+on_timeout = bypass
+```
+
+Провал всех стадий для домена -> запись в `auto_hostlist.txt` -> следующее
+соединение к этому SNI сразу идёт в `auto_tls`. Профили с `lists` матчатся
+первыми, так что ручная настройка всегда приоритетнее выученного.
+
 ## Auto hostlist
 
 `[global] auto_hostlist = true` включает обучение: домены, на которых
