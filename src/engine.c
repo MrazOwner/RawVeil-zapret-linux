@@ -1539,6 +1539,10 @@ int rv_engine_reload(rv_engine *engine, const rv_config *cfg,
 
 void rv_engine_destroy(rv_engine *engine)
 {
+    /* Creation can fail before any field is set; the caller still destroys. */
+    if (engine == NULL) {
+        return;
+    }
     if (engine->cfg != NULL && engine->cfg->global.sni_cache_file[0] != '\0') {
         char fpath[RV_MAX_PATH];
         if (snprintf(fpath, sizeof(fpath), "%s.fake_sni",
@@ -1548,9 +1552,6 @@ void rv_engine_destroy(rv_engine *engine)
     }
     size_t i;
 
-    if (engine == NULL) {
-        return;
-    }
     sni_cache_save(engine);
     free_profile_payloads(engine->profiles, engine->profile_count);
     free(engine->profiles);

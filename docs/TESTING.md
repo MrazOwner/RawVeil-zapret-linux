@@ -1,0 +1,69 @@
+# Как тестировать RawVeil
+
+## 0. Подготовка
+
+```sh
+cd ~/RawVeil && make clean && make -j$(nproc) && make test   # 21 набор
+sudo ./build/rawveil --help | head -30
+```
+
+(для rvbench). Браузер — с выключенным кэшем DNS или с DoH, иначе половина
+
+## 1. Порядок прогонов (от простого к сложному)
+
+| Шаг | Конфиг | Что проверяем |
+|---|---|---|
+| 1 | `etc/test-start.conf` | базовая работоспособность: сайты открываются, обучение пишет `auto_hostlist.txt` |
+| 2 | `etc/test-disorder.conf` | disorder (custom-порядок + PSH + ACK), затем seqovl-стадия |
+| 3 | `etc/test-full.conf` | всё вместе: disorder + data-эскалация + QUIC |
+| 4 | `etc/presets/quic-aggressive.conf` | только QUIC: VN decoy, ротация DCID/отпечатка |
+| 5 | `etc/presets/quic-fragment-lowttl.conf` | QUIC fragment + low TTL |
+| 6 | `etc/presets/disorder-*.conf` | отдельные disorder-паттерны |
+
+```sh
+sudo ./build/rawveil on --config etc/test-start.conf --foreground
+# ... проверить сайты ...
+Ctrl+C
+sudo nft delete table inet rawveil   # если что-то осталось
+```
+
+## 2. Автоматические замеры
+
+```sh
+sudo ./tools/rvcheck.py -s tools/check_sites.txt        # один прогон, таблица сайтов
+sudo ./tools/rvbench.sh --baseline --save-best          # все конфиги + выбор лучшего
+sudo ./tools/soak.sh -n 10                              # 10 циклов старт/стоп в netns
+```
+
+
+## 3. На что смотреть в логах
+
+| Строка | Значение |
+|---|---|
+| `policy: rst -> stage 2 profile=...` | DPI сбросил соединение, сработала следующая стадия |
+| `policy: rst -> bypass (no further stage ...)` | стадии кончились, домен уйдёт в `auto_hostlist.txt` |
+| `hostlist: learned <домен>` | домен добавлен в список обучения |
+| `auto hostlist: sni=... -> profile=...` | выученный домен направлен в профиль-приёмник |
+| `rx: slow data phase -> wssize tightened` | детектор data-фазы поджал окно |
+| `rx: data-phase throttling detected` | подтверждённое замедление после handshake |
+| `dataphase: enabled profile=...` | у профиля включён `data_escalate` |
+| `decoy version negotiation sent` | ушёл VN-пакет (QUIC) |
+
+`Permission denied` после старта (признак потерянных capabilities),
+`cannot write auto_hostlist`.
+
+## 4. Что считать успехом
+
+1. `rvcheck` — сайты из `tools/check_sites.txt` дают `ok`, без `cert_mismatch`.
+2. `rvbench --save-best` — число рабочих сайтов выше, чем у baseline.
+3. `soak.sh -n 10` — 10/10, без остатков `nft list tables`.
+4. В логах нет ложных `slow data phase` на обычной загрузке файла 10+ МБ.
+
+## 5. Если сайт не открывается
+
+1. `sudo ./tools/rvcheck.py -s tools/check_sites.txt -j` — понять статус:
+   `dns_fail` (DNS), `tcp_fail` (IP/RST), `tls_fail` (handshake), `cert_mismatch`
+   (перехват TLS, обходом не лечится).
+2. `cert_mismatch` → включить `--dns-doh` (в конфиге `[doh]`), это единственное лечение.
+3. `tls_fail` на одном сервисе → попробовать другой профиль из `etc/`.
+4. Ничего не помогает → `sudo ./tools/rvbench.sh --save-best` и взять `best.conf`.
