@@ -135,12 +135,18 @@ $(BUILD)/strategies_test: tests/strategies_test.c src/engine.c $(wildcard src/ac
 	      src/netbuild.c src/sender.c src/tracker.c src/config.c \
 	      src/log.c src/packet.c $(LDLIBS)
 
+$(BUILD)/hostlist_test: tests/hostlist_test.c src/hostlist.c \
+                         src/log.c include/hostlist.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/hostlist_test.c \
+	      src/hostlist.c src/log.c $(LDLIBS)
+
 TEST_BINS := $(BUILD)/tls_test $(BUILD)/quic_test \
              $(BUILD)/dns_test $(BUILD)/dns_cache_test \
              $(BUILD)/netbuild_test $(BUILD)/sender_test \
              $(BUILD)/tracker_test $(BUILD)/netlink_test \
              $(BUILD)/engine_test $(BUILD)/auto_rx_test \
-             $(BUILD)/config_test $(BUILD)/strategies_test
+             $(BUILD)/config_test $(BUILD)/strategies_test \
+             $(BUILD)/hostlist_test
 
 test: $(TEST_BINS) $(TARGET)
 	./$(BUILD)/tls_test
@@ -155,6 +161,7 @@ test: $(TEST_BINS) $(TARGET)
 	./$(BUILD)/auto_rx_test
 	./$(BUILD)/config_test
 	./$(BUILD)/strategies_test
+	./$(BUILD)/hostlist_test
 	./$(TARGET) grab-hello www.wikipedia.org -o $(BUILD)/grab-hello.bin
 	@test -s $(BUILD)/grab-hello.bin
 	./tests/smoke_test.sh
