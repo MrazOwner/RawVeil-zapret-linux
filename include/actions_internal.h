@@ -97,6 +97,10 @@ typedef struct rv_port_range {
 
 typedef struct rv_compiled_profile {
     char name[RV_MAX_NAME];
+    /* Multi-blob fake rotation (--fake-blob=a,b,c). */
+    unsigned char *fake_blobs[4];
+    size_t fake_blob_lens[4];
+    int fake_blob_count;
     int data_escalate;             /* watch the data phase of this profile */
     unsigned data_slow_kbps;       /* below this rate a window is "slow"  */
     unsigned long long data_min_bytes; /* ignore the connection ramp-up   */

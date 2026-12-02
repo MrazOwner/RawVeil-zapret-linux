@@ -3,6 +3,9 @@
 
 #include "actions_internal.h"
 
+const uint8_t *rv_fake_blob(const rv_compiled_profile *profile,
+                            size_t *len);
+
 
 
 uint8_t pattern_byte(size_t i)
@@ -228,11 +231,12 @@ size_t build_fake_payload(const rv_compiled_profile *profile, int index,
     }
 
     if (profile->fake_payload_from_file && profile->fake_payload_len > 0) {
-        n = profile->fake_payload_len;
+        const uint8_t *sel = rv_fake_blob(profile, &n);
+
         if (n > out_size) {
             n = out_size;
         }
-        memcpy(out, profile->fake_payload, n);
+        memcpy(out, sel, n);
         return n;
     }
     switch (profile->fake_payload_kind) {
@@ -279,11 +283,12 @@ size_t build_fake_payload(const rv_compiled_profile *profile, int index,
             }
             n = (size_t)replaced;
         } else if (profile->fake_payload_len > 0) {
-            n = profile->fake_payload_len;
+            const uint8_t *sel = rv_fake_blob(profile, &n);
+
             if (n > out_size) {
                 n = out_size;
             }
-            memcpy(out, profile->fake_payload, n);
+            memcpy(out, sel, n);
         }
         break;
     }
@@ -470,6 +475,74 @@ uint8_t *make_builtin_payload(const rv_compiled_profile *profile,
     return data;
 }
 
+/*
+ * Picks the blob for this flow: round-robin over the configured list so that
+ * consecutive connections present different fingerprints.  When no list is
+ * configured the single payload is returned unchanged.
+ */
+const uint8_t *rv_fake_blob(const rv_compiled_profile *profile, size_t *len)
+{
+    static unsigned next;
+
+    if (profile == NULL) {
+        *len = 0;
+        return NULL;
+    }
+    if (profile->fake_blob_count > 1) {
+        unsigned idx = next++ % (unsigned)profile->fake_blob_count;
+
+        *len = profile->fake_blob_lens[idx];
+        return profile->fake_blobs[idx];
+    }
+    *len = profile->fake_payload_len;
+    return profile->fake_payload;
+}
+
+/* Reads one blob file, resolving relative paths against the config dir. */
+static int load_one_blob(rv_engine *engine, rv_compiled_profile *profile,
+                         const char *name, uint8_t **out, size_t *out_len)
+{
+    char path[RV_MAX_PATH];
+    FILE *fp;
+    uint8_t *data;
+    size_t len;
+    int n;
+
+    if (name == NULL || *name == '\0') {
+        return -1;
+    }
+    if (name[0] == '/') {
+        rv_strlcpy(path, sizeof(path), name);
+    } else if (engine->base_dir[0] != '\0') {
+        n = snprintf(path, sizeof(path), "%s/%s", engine->base_dir, name);
+        if (n < 0 || (size_t)n >= sizeof(path)) {
+            return -1;
+        }
+    } else {
+        rv_strlcpy(path, sizeof(path), name);
+    }
+    fp = fopen(path, "rb");
+    if (fp == NULL) {
+        LOG_WARN("profile '%s': fake blob '%s' is unavailable",
+                 profile->name, name);
+        return -1;
+    }
+    data = malloc(RV_MAX_FAKE_PAYLOAD);
+    if (data == NULL) {
+        fclose(fp);
+        return -1;
+    }
+    len = fread(data, 1, RV_MAX_FAKE_PAYLOAD, fp);
+    fclose(fp);
+    if (len == 0) {
+        free(data);
+        return -1;
+    }
+    *out = data;
+    *out_len = len;
+    return 0;
+}
+
 void load_fake_payload(rv_engine *engine, rv_compiled_profile *profile,
                               const char *configured_path)
 {
@@ -479,6 +552,36 @@ void load_fake_payload(rv_engine *engine, rv_compiled_profile *profile,
     size_t length;
     int n;
 
+    if (configured_path != NULL && strchr(configured_path, ',') != NULL) {
+        char list[RV_MAX_PATH];
+        char *save = NULL;
+        char *tok;
+        int idx = 0;
+
+        rv_strlcpy(list, sizeof(list), configured_path);
+        for (tok = strtok_r(list, ",", &save); tok != NULL && idx < 4;
+             tok = strtok_r(NULL, ",", &save)) {
+            uint8_t *data = NULL;
+            size_t len = 0;
+
+            if (load_one_blob(engine, profile, rv_trim(tok), &data, &len) == 0) {
+                profile->fake_blobs[idx] = data;
+                profile->fake_blob_lens[idx] = len;
+                idx++;
+            }
+        }
+        profile->fake_blob_count = idx;
+        if (idx > 0) {
+            profile->fake_payload = profile->fake_blobs[0];
+            profile->fake_payload_len = profile->fake_blob_lens[0];
+            profile->fake_payload_from_file = 1;
+            LOG_INFO("profile '%s': %d rotating fake blob(s)", profile->name,
+                     idx);
+            return;
+        }
+        LOG_WARN("profile '%s': no usable fake blob in '%s', using the "
+                 "generated payload", profile->name, configured_path);
+    }
     if (configured_path == NULL || *configured_path == '\0') {
         profile->fake_payload = make_builtin_payload(profile, &length);
         profile->fake_payload_len = profile->fake_payload != NULL ? length : 0;
