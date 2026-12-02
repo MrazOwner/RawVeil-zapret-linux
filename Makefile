@@ -45,7 +45,7 @@ $(MODE_MARKER): | $(BUILD)
 
 $(BUILD)/capture.o: $(MODE_MARKER)
 
-.PHONY: all clean debug test debug-test install probe check
+.PHONY: tui all clean debug test debug-test install probe check
 
 all: $(TARGET)
 
@@ -286,3 +286,19 @@ check:
 # Long deterministic run; the short one runs inside make test.
 fuzz: $(BUILD)/fuzz_test
 	./$(BUILD)/fuzz_test 200000
+
+# ----------------------------------------------------------------
+# rv-tui: separate ncurses dashboard.  Skipped when ncursesw is absent,
+# so a plain "make" never breaks on a system without it.
+# ----------------------------------------------------------------
+# rv-tui draws with plain ANSI escapes (src/tui/screen.c) - no ncurses at all,
+# so it runs on systems that ship only ncursesw (Arch) or only ncurses.
+tui: $(BUILD)/rv-tui
+	@echo "rv-tui ready: sudo ./$(BUILD)/rv-tui"
+
+$(BUILD)/rv-tui: src/tui/main.c src/tui/screen.c src/tui/screen.h | $(BUILD)
+	$(CC) $(CPPFLAGS) -std=c11 -Wall -Wextra -Wno-format-truncation -O2 \
+	      -o $@ src/tui/main.c src/tui/screen.c
+
+# The dashboard is part of the normal build so it can never be stale.
+all: $(BUILD)/rv-tui
