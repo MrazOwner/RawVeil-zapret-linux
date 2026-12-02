@@ -2,6 +2,7 @@
  * RX analyser (ServerHello/RST/ICMP), SNI cache, Auto-TTL. */
 
 #include "hostlist.h"
+#include "dataphase.h"
 #include "actions_internal.h"
 
 /* Loads the auto hostlist into memory once; lookups then avoid file I/O. */
@@ -3261,6 +3262,26 @@ int rv_engine_handle_rx_stats(rv_engine *engine, const rv_flow_key *key,
     }
     (void)rv_tracker_update_rx(engine->tracker, key, bytes, packets, now,
                                &throttled);
+    {
+        int act = rv_tracker_take_dp_action(engine->tracker, key);
+
+        if (act == (int)RV_DATAPHASE_TIGHTEN) {
+            (void)rv_tracker_apply_dp_tighten(engine->tracker, key);
+            LOG_INFO("rx: slow data phase -> wssize tightened");
+        } else if (act == (int)RV_DATAPHASE_STAGE) {
+            rv_tracker_view view;
+
+            if (rv_tracker_get(engine->tracker, key, &view)) {
+                rv_compiled_profile *prof =
+                    profile_by_index(engine, view.profile_index);
+
+                if (prof != NULL) {
+                    (void)flow_advance(engine, key, &view, prof,
+                                       RV_FAILURE_TIMEOUT, monotonic_ms());
+                }
+            }
+        }
+    }
     if (throttled) {
         rv_tracker_view view;
 
@@ -3370,6 +3391,11 @@ rv_flow_disposition rv_engine_on_packet(rv_engine *engine,
     engine->tx_count = 0;
     profile_index = profile_index_of(engine, profile);
     rv_tracker_set_meta(engine->tracker, &key, l7, sni, profile_index);
+    if (profile->data_escalate) {
+        (void)rv_tracker_init_dp(engine->tracker, &key, 1,
+                                 profile->data_slow_kbps,
+                                 profile->data_min_bytes);
+    }
 
     if (track_rc < 0) {
         LOG_WARN("connection tracker is full; resending original packet");

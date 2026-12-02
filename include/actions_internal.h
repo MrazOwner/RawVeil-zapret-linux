@@ -97,6 +97,9 @@ typedef struct rv_port_range {
 
 typedef struct rv_compiled_profile {
     char name[RV_MAX_NAME];
+    int data_escalate;             /* watch the data phase of this profile */
+    unsigned data_slow_kbps;       /* below this rate a window is "slow"  */
+    unsigned long long data_min_bytes; /* ignore the connection ramp-up   */
     int proto;                 /* 0 = any */
     rv_port_range ports[RV_MAX_PORT_RANGES];
     size_t port_count;

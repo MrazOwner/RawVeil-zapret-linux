@@ -659,6 +659,14 @@ int rv_tracker_update_rx(rv_tracker *tracker, const rv_flow_key *key,
             time_t elapsed = entry->view.rx_last_time > 0
                                ? now - entry->view.rx_last_time : 0;
 
+            {
+                rv_dataphase_action act = rv_dataphase_observe(
+                    &entry->view.dp, bytes, (long)now);
+
+                if (act != RV_DATAPHASE_NONE) {
+                    entry->view.dp_action = (int)act;
+                }
+            }
             entry->view.rx_bytes = bytes;
             entry->view.rx_packets = packets;
             entry->view.rx_last_time = now;
@@ -750,4 +758,75 @@ size_t rv_tracker_count(rv_tracker *tracker)
     count = tracker->count;
     pthread_mutex_unlock(&tracker->meta);
     return count;
+}
+
+/* Locate a live entry under its bucket lock; NULL when the flow is unknown. */
+static tracker_entry *entry_lookup(rv_tracker *tracker,
+                                   const rv_flow_key *key,
+                                   tracker_bucket **bucket_out)
+{
+    tracker_bucket *bucket;
+    tracker_entry *entry;
+
+    if (tracker == NULL || key == NULL) {
+        return NULL;
+    }
+    bucket = &tracker->buckets[(size_t)hash_key(key) &
+                               (tracker->bucket_count - 1)];
+    pthread_mutex_lock(&bucket->lock);
+    for (entry = bucket->head; entry != NULL; entry = entry->next) {
+        if (key_equal(&entry->key, key)) {
+            if (bucket_out != NULL) {
+                *bucket_out = bucket;
+            }
+            return entry;
+        }
+    }
+    pthread_mutex_unlock(&bucket->lock);
+    return NULL;
+}
+
+int rv_tracker_init_dp(rv_tracker *tracker, const rv_flow_key *key,
+                       int enabled, unsigned slow_kbps,
+                       unsigned long long min_bytes)
+{
+    tracker_bucket *bucket = NULL;
+    tracker_entry *entry = entry_lookup(tracker, key, &bucket);
+
+    if (entry == NULL) {
+        return -1;
+    }
+    rv_dataphase_init(&entry->view.dp, enabled, slow_kbps, min_bytes);
+    entry->view.dp_action = 0;
+    pthread_mutex_unlock(&bucket->lock);
+    return 0;
+}
+
+int rv_tracker_take_dp_action(rv_tracker *tracker, const rv_flow_key *key)
+{
+    tracker_bucket *bucket = NULL;
+    tracker_entry *entry = entry_lookup(tracker, key, &bucket);
+    int action;
+
+    if (entry == NULL) {
+        return 0;
+    }
+    action = entry->view.dp_action;
+    entry->view.dp_action = 0;
+    pthread_mutex_unlock(&bucket->lock);
+    return action;
+}
+
+int rv_tracker_apply_dp_tighten(rv_tracker *tracker, const rv_flow_key *key)
+{
+    tracker_bucket *bucket = NULL;
+    tracker_entry *entry = entry_lookup(tracker, key, &bucket);
+
+    if (entry == NULL) {
+        return -1;
+    }
+    entry->view.throttled = 1;
+    entry->view.throttle_wssize = 4096;
+    pthread_mutex_unlock(&bucket->lock);
+    return 0;
 }

@@ -93,9 +93,9 @@ $(BUILD)/sender_test: tests/sender_test.c src/sender.c src/log.c \
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/sender_test.c \
 	      src/sender.c src/log.c
 
-$(BUILD)/tracker_test: tests/tracker_test.c src/tracker.c include/tracker.h | $(BUILD)
+$(BUILD)/tracker_test: tests/tracker_test.c src/tracker.c src/dataphase.c include/tracker.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/tracker_test.c \
-	      src/tracker.c
+	      src/tracker.c src/dataphase.c
 
 $(BUILD)/netlink_test: tests/netlink_test.c src/netlink.c src/log.c \
                        include/netlink.h | $(BUILD)
@@ -103,21 +103,21 @@ $(BUILD)/netlink_test: tests/netlink_test.c src/netlink.c src/log.c \
 	      src/netlink.c src/log.c
 
 $(BUILD)/engine_test: tests/engine_test.c src/engine.c src/hostlist.c $(wildcard src/actions/*.c) src/tls_parser.c \
-                      src/l7.c src/quic.c src/netbuild.c src/sender.c src/tracker.c \
+                      src/l7.c src/quic.c src/netbuild.c src/sender.c src/tracker.c src/dataphase.c \
                       src/config.c src/log.c src/packet.c \
                       include/*.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/engine_test.c \
 	      src/engine.c src/hostlist.c $(wildcard src/actions/*.c) src/tls_parser.c src/l7.c src/quic.c src/netbuild.c \
-	      src/sender.c src/tracker.c src/config.c src/log.c src/packet.c \
+	      src/sender.c src/tracker.c src/dataphase.c src/config.c src/log.c src/packet.c \
 	      $(LDLIBS)
 
 $(BUILD)/auto_rx_test: tests/auto_rx_test.c src/engine.c src/hostlist.c $(wildcard src/actions/*.c) \
                         src/tls_parser.c src/l7.c src/quic.c src/netbuild.c \
-                        src/sender.c src/tracker.c src/config.c src/log.c \
+                        src/sender.c src/tracker.c src/dataphase.c src/config.c src/log.c \
                         src/packet.c include/*.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/auto_rx_test.c \
 	      src/engine.c src/hostlist.c $(wildcard src/actions/*.c) src/tls_parser.c src/l7.c src/quic.c src/netbuild.c \
-	      src/sender.c src/tracker.c src/config.c src/log.c src/packet.c \
+	      src/sender.c src/tracker.c src/dataphase.c src/config.c src/log.c src/packet.c \
 	      $(LDLIBS)
 
 $(BUILD)/config_test: tests/config_test.c src/config.c src/log.c \
@@ -127,12 +127,12 @@ $(BUILD)/config_test: tests/config_test.c src/config.c src/log.c \
 
 $(BUILD)/strategies_test: tests/strategies_test.c src/engine.c src/hostlist.c $(wildcard src/actions/*.c) \
                           src/tls_parser.c src/l7.c src/quic.c \
-                          src/netbuild.c src/sender.c src/tracker.c \
+                          src/netbuild.c src/sender.c src/tracker.c src/dataphase.c \
                           src/config.c src/log.c src/packet.c \
                           include/*.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/strategies_test.c \
 	      src/engine.c src/hostlist.c $(wildcard src/actions/*.c) src/tls_parser.c src/l7.c src/quic.c \
-	      src/netbuild.c src/sender.c src/tracker.c src/config.c \
+	      src/netbuild.c src/sender.c src/tracker.c src/dataphase.c src/config.c \
 	      src/log.c src/packet.c $(LDLIBS)
 
 $(BUILD)/hostlist_e2e_test: tests/hostlist_e2e_test.c src/hostlist.c \
@@ -140,7 +140,7 @@ $(BUILD)/hostlist_e2e_test: tests/hostlist_e2e_test.c src/hostlist.c \
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/hostlist_e2e_test.c \
 	      src/engine.c src/hostlist.c $(wildcard src/actions/*.c) \
 	      src/tls_parser.c src/l7.c src/quic.c src/netbuild.c src/sender.c \
-	      src/tracker.c src/config.c src/log.c src/packet.c $(LDLIBS)
+	      src/tracker.c src/dataphase.c src/config.c src/log.c src/packet.c $(LDLIBS)
 
 $(BUILD)/dataphase_test: tests/dataphase_test.c src/dataphase.c \
                           include/dataphase.h | $(BUILD)

@@ -22,7 +22,11 @@ typedef struct rv_flow_key {
 #define RV_FLOW_RX_FAILED_RST 3u
 #define RV_FLOW_RX_FAILED_TIMEOUT 4u
 
+#include "dataphase.h"
+
 typedef struct rv_tracker_view {
+    rv_dataphase dp;             /* data-phase degradation detector */
+    int dp_action;               /* pending escalation, rv_dataphase_action */
     uint64_t packets_seen;
     uint64_t data_packets;
     uint64_t payload_bytes;
@@ -147,6 +151,15 @@ size_t rv_tracker_collect_timers(rv_tracker *tracker, uint64_t now_ms,
  * Update per-flow ingress counters and return 1 when the data-phase rate
  * drops below the anti-shaping threshold after a verified handshake.
  */
+/* Seeds the per-flow detector from the selected profile; no-op when off. */
+int rv_tracker_init_dp(rv_tracker *tracker, const rv_flow_key *key,
+                       int enabled, unsigned slow_kbps,
+                       unsigned long long min_bytes);
+/* Returns and clears the pending escalation (rv_dataphase_action). */
+int rv_tracker_take_dp_action(rv_tracker *tracker, const rv_flow_key *key);
+/* Applies TIGHTEN: latches throttling with the minimal window. */
+int rv_tracker_apply_dp_tighten(rv_tracker *tracker, const rv_flow_key *key);
+
 int rv_tracker_update_rx(rv_tracker *tracker, const rv_flow_key *key,
                          uint64_t bytes, uint64_t packets, time_t now,
                          int *throttled);
