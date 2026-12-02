@@ -323,7 +323,8 @@ size_t build_tls_client_hello(const char *sni, uint8_t *out,
     buf_bytes(body, &n, rnd, 32);       /* random */
     buf_u8(body, &n, 32);               /* session id length */
     buf_bytes(body, &n, rnd + 32, 32);  /* session id */
-    buf_u16(body, &n, 6);               /* cipher suites length */
+    buf_u16(body, &n, 8);               /* cipher suites length */
+    buf_u16(body, &n, 0x0a0a);          /* GREASE (Chrome-style) */
     buf_u16(body, &n, 0x1301);          /* TLS_AES_128_GCM_SHA256 */
     buf_u16(body, &n, 0x1302);          /* TLS_AES_256_GCM_SHA384 */
     buf_u16(body, &n, 0x1303);          /* TLS_CHACHA20_POLY1305_SHA256 */
@@ -332,6 +333,11 @@ size_t build_tls_client_hello(const char *sni, uint8_t *out,
     ext_len_pos = n;
     buf_u16(body, &n, 0);               /* extensions length placeholder */
     ext_start = n;
+
+    /* GREASE extension first, as real browsers do. */
+    buf_u16(body, &n, 0x0a0a);
+    buf_u16(body, &n, 1);
+    buf_u8(body, &n, 0);
 
     if (sni_len > 0) {
         buf_u16(body, &n, 0x0000);      /* server_name */
@@ -364,6 +370,13 @@ size_t build_tls_client_hello(const char *sni, uint8_t *out,
     buf_u16(body, &n, 2);
     buf_u8(body, &n, 1);
     buf_u8(body, &n, 1);
+    buf_u16(body, &n, 0x0010);         /* ALPN: h2, http/1.1 */
+    buf_u16(body, &n, 14);
+    buf_u16(body, &n, 12);
+    buf_u8(body, &n, 2);
+    buf_bytes(body, &n, (const uint8_t *)"h2", 2);
+    buf_u8(body, &n, 8);
+    buf_bytes(body, &n, (const uint8_t *)"http/1.1", 8);
 
     if (n > 0xffffu || out_size < n + 9) {
         return 0;
