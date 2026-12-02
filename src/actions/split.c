@@ -19,6 +19,9 @@ int build_tcp_plan(const rv_compiled_profile *profile, size_t split_pos,
     }
     memset(plan, 0, sizeof(*plan));
     plan->psh_mode = profile->psh_mode;
+    plan->ack_mode = profile->ack_mode;
+    plan->ack_delta = profile->ack_delta;
+    plan->badseq_delta = profile->badseq_delta;
     boundaries[0] = 0;
 
     if (profile->split_extra_one && segments == 2 && split_pos > 1) {
@@ -104,12 +107,30 @@ int emit_tcp_plan(rv_engine *engine, const rv_tcp_plan *plan,
         if (!keep_psh) {
             flags &= (uint8_t)~0x08u; /* clear PSH */
         }
-        if (send_tcp_chunks(engine, frame, frame_len, pkt,
-                            pkt->tcp_seq + (uint32_t)plan->start[k],
-                            pkt->tcp_ack, flags,
-                            frame + pkt->payload_off + plan->start[k],
-                            plan->end[k] - plan->start[k], 0) < 0) {
-            return -1;
+        {
+            uint32_t seq = pkt->tcp_seq + (uint32_t)plan->start[k];
+            uint32_t ack = pkt->tcp_ack;
+            unsigned delta = plan->ack_delta > 0 ? plan->ack_delta : 1u;
+
+            if (plan->ack_mode == 1) {
+                ack += delta;
+            } else if (plan->ack_mode == 2) {
+                ack -= delta;
+            } else if (plan->ack_mode == 3 && (k % 2u) != 0) {
+                ack += delta;
+            }
+            /* badseq: park the tail outside the peer's window so a DPI that
+             * tracks sequence numbers drops it while the server still gets
+             * everything from the remaining segments. */
+            if (plan->badseq_delta > 0 && k + 1 == to) {
+                seq -= plan->badseq_delta;
+            }
+            if (send_tcp_chunks(engine, frame, frame_len, pkt, seq, ack,
+                                flags,
+                                frame + pkt->payload_off + plan->start[k],
+                                plan->end[k] - plan->start[k], 0) < 0) {
+                return -1;
+            }
         }
     }
     return 0;

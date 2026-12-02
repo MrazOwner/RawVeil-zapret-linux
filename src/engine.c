@@ -1065,6 +1065,42 @@ int compile_one_profile(rv_engine *engine, const rv_config *cfg,
      * just the tail (split_reverse) or the head.
      */
     {
+        const char *ackd = profile_str(cfg, src->name, "ack_disorder", "");
+        const char *bsq = profile_str(cfg, src->name, "badseq", "");
+
+        profile->ack_mode = 0;
+        profile->ack_delta = 1;
+        profile->badseq_delta = 0;
+        if (strncmp(ackd, "plus", 4) == 0 ||
+            strncmp(ackd, "minus", 5) == 0) {
+            const char *arg = strchr(ackd, ':') != NULL ? strchr(ackd, ':') + 1
+                                                        : "1";
+            long v = strtol(arg, NULL, 10);
+
+            profile->ack_mode = ackd[0] == 'p' ? 1 : 2;
+            profile->ack_delta = v > 0 ? (unsigned)v : 1u;
+        } else if (strcmp(ackd, "alternate") == 0 ||
+                   strncmp(ackd, "alternate:", 10) == 0) {
+            const char *arg = strchr(ackd, ':') != NULL ? strchr(ackd, ':') + 1
+                                                        : "1";
+            long v = strtol(arg, NULL, 10);
+
+            profile->ack_mode = 3;
+            profile->ack_delta = v > 0 ? (unsigned)v : 1u;
+        } else if (ackd[0] != '\0') {
+            LOG_WARN("profile '%s': ack_disorder must be "
+                     "plus:N|minus:N|alternate[:N] (got '%s')", src->name,
+                     ackd);
+        }
+        if (bsq[0] != '\0') {
+            long v = strtol(bsq, NULL, 10);
+
+            profile->badseq_delta = v > 0 ? (unsigned)v : 0;
+            if (profile->badseq_delta > 0 && profile->fake_bad_checksum == 0) {
+                LOG_WARN("profile '%s': badseq without badsum may attract a "
+                         "server RST; consider --fooling=badsum", src->name);
+            }
+        }
         const char *psh = profile_str(cfg, src->name, "psh_disorder", "");
 
         profile->psh_mode = 0;

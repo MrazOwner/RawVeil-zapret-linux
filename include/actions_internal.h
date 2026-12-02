@@ -98,7 +98,10 @@ typedef struct rv_port_range {
 typedef struct rv_compiled_profile {
     char name[RV_MAX_NAME];
     /* Multi-blob fake rotation (--fake-blob=a,b,c). */
-    int psh_mode; /* 0 = last segment, 1 = first, 2 = none */
+    int psh_mode;       /* 0 = last segment, 1 = first, 2 = none */
+    int ack_mode;       /* ACK disorder: 0 none, 1 plus, 2 minus, 3 alt */
+    unsigned ack_delta;
+    unsigned badseq_delta;
     unsigned char split_order[8]; /* explicit emit order for split segments */
     int split_order_len;          /* 0 = use split_reverse as before        */
     unsigned char *fake_blobs[4];
@@ -250,8 +253,11 @@ typedef struct rv_tcp_plan {
     size_t end[RV_MAX_SEGMENTS + 1];
     size_t logical[RV_MAX_SEGMENTS + 1];
     size_t count;
-    int psh_mode; /* 0 = PSH on the final segment, 1 = first emitted,
-                   * 2 = no PSH at all */
+    int psh_mode;    /* 0 = PSH on the final segment, 1 = first emitted,
+                      * 2 = no PSH at all */
+    int ack_mode;    /* 0 = normal, 1 = +delta, 2 = -delta, 3 = alternate */
+    unsigned ack_delta;
+    unsigned badseq_delta; /* seq shifted back on the last segment */
 } rv_tcp_plan;
 /* ===================== Bypass policy (stage machine) ==================== */
 
