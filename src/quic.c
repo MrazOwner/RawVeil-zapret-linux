@@ -701,3 +701,32 @@ int rv_quic_initial_crypto_info(const uint8_t *packet, size_t len,
         return 0;
     }
 }
+
+size_t rv_quic_build_version_negotiation(const uint8_t *dcid, size_t dcid_len,
+                                         const uint8_t *scid, size_t scid_len,
+                                         uint8_t *out, size_t out_size)
+{
+    static const uint8_t versions[] = { 0x00, 0x00, 0x00, 0x01,
+                                        0x6b, 0x33, 0x43, 0xcf };
+    size_t need = 1 + 4 + 1 + dcid_len + 1 + scid_len + sizeof(versions);
+    size_t n = 0;
+
+    if (out == NULL || dcid == NULL || scid == NULL || out_size < need ||
+        dcid_len > RV_QUIC_MAX_CID || scid_len > RV_QUIC_MAX_CID) {
+        return 0;
+    }
+    out[n++] = 0x80 | 0x40; /* long header form, fixed bit, any packet type */
+    out[n++] = 0;           /* version 0 = version negotiation */
+    out[n++] = 0;
+    out[n++] = 0;
+    out[n++] = 0;
+    out[n++] = (uint8_t)dcid_len;
+    memcpy(out + n, dcid, dcid_len);
+    n += dcid_len;
+    out[n++] = (uint8_t)scid_len;
+    memcpy(out + n, scid, scid_len);
+    n += scid_len;
+    memcpy(out + n, versions, sizeof(versions));
+    n += sizeof(versions);
+    return n;
+}

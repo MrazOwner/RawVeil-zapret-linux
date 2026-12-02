@@ -16,7 +16,7 @@ int send_quic_fake_initial(rv_engine *engine,
 {
     uint8_t hello[1024];
     uint8_t out[1300];
-    uint8_t random_dcid[8];
+    uint8_t random_dcid[RV_QUIC_MAX_CID];
     const uint8_t *dcid;
     size_t dcid_len;
     uint32_t version = RV_QUIC_VERSION_1;
@@ -30,8 +30,24 @@ int send_quic_fake_initial(rv_engine *engine,
     } else {
         sni = rotation_sni(0);
     }
-    if (qi != NULL && qi->is_initial && qi->dcid_len > 0 &&
-        qi->dcid_len <= RV_QUIC_MAX_CID) {
+    if (profile->quic_fingerprint_rotate) {
+        /*
+         * Deeper rotation: a DPI that fingerprints the decoy by CID length and
+         * QUIC version sees a different shape on every connection.
+         */
+        size_t want = 8u + (size_t)(rand() % 13); /* 8..20 bytes */
+
+        if (want > RV_QUIC_MAX_CID) {
+            want = RV_QUIC_MAX_CID;
+        }
+        if (fill_random(random_dcid, want) < 0) {
+            fill_pattern(random_dcid, want, 5);
+        }
+        dcid = random_dcid;
+        dcid_len = want;
+        version = (rand() & 1) ? RV_QUIC_VERSION_2 : RV_QUIC_VERSION_1;
+    } else if (!profile->quic_dcid_rotate && qi != NULL && qi->is_initial &&
+        qi->dcid_len > 0 && qi->dcid_len <= RV_QUIC_MAX_CID) {
         dcid = qi->dcid;
         dcid_len = qi->dcid_len;
         if (qi->version == RV_QUIC_VERSION_2) {
@@ -57,6 +73,26 @@ int send_quic_fake_initial(rv_engine *engine,
     }
     ttl = profile->quic_ttl > 0 ? (uint8_t)profile->quic_ttl
                                 : effective_fake_ttl(engine, profile);
+    /*
+     * quic_vn: emit a decoy Version Negotiation packet first (or instead of
+     * the Initial).  A DPI that latches onto the version list stops tracking
+     * the flow as a normal handshake; the real server simply ignores it.
+     */
+    if (profile->quic_vn != 0) {
+        uint8_t vn[128];
+        size_t vn_len = rv_quic_build_version_negotiation(
+            random_dcid, sizeof(random_dcid), dcid, dcid_len, vn, sizeof(vn));
+
+        if (vn_len > 0 &&
+            tx_add_udp(engine, frame, frame_len, pkt, vn, vn_len, ttl) < 0) {
+            return -1;
+        }
+        LOG_DEBUG("profile '%s': decoy version negotiation sent (len=%zu)",
+                  profile->name, vn_len);
+        if (profile->quic_vn == 2) {
+            return 1;
+        }
+    }
     /* --fake-quic-repeats: a burst of Initials before the real one. */
     {
         int repeats = profile->fake_quic_repeats > 0
@@ -162,8 +198,16 @@ int send_udp_crypto_split(rv_engine *engine,
                               q2, sizeof(q2), &q2_len) < 0) {
         return -1;
     }
-    if (tx_add_udp(engine, frame, frame_len, pkt, q1, q1_len, ttl) < 0 ||
-        tx_add_udp(engine, frame, frame_len, pkt, q2, q2_len, ttl) < 0) {
+    if (profile->quic_crypto_reverse) {
+        /* Second CRYPTO half first: the DPI sees the continuation before the
+         * start of the reassembly buffer. */
+        if (tx_add_udp(engine, frame, frame_len, pkt, q2, q2_len, ttl) < 0 ||
+            tx_add_udp(engine, frame, frame_len, pkt, q1, q1_len, ttl) < 0) {
+            engine->tx_count = 0;
+            return -1;
+        }
+    } else if (tx_add_udp(engine, frame, frame_len, pkt, q1, q1_len, ttl) < 0 ||
+               tx_add_udp(engine, frame, frame_len, pkt, q2, q2_len, ttl) < 0) {
         engine->tx_count = 0;
         return -1;
     }

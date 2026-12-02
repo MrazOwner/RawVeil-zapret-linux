@@ -482,15 +482,22 @@ uint8_t *make_builtin_payload(const rv_compiled_profile *profile,
  */
 const uint8_t *rv_fake_blob(const rv_compiled_profile *profile, size_t *len)
 {
-    static unsigned next;
-
     if (profile == NULL) {
         *len = 0;
         return NULL;
     }
     if (profile->fake_blob_count > 1) {
-        unsigned idx = next++ % (unsigned)profile->fake_blob_count;
+        /*
+         * The cursor belongs to the profile, not to the process: several
+         * engines/profiles must rotate independently and no global state may
+         * leak between them.  The cast is safe because profiles are owned by
+         * the single-threaded engine and only the cursor is touched here.
+         */
+        rv_compiled_profile *mutable_profile = (rv_compiled_profile *)profile;
+        unsigned idx = mutable_profile->fake_blob_next;
 
+        mutable_profile->fake_blob_next =
+            (idx + 1u) % (unsigned)profile->fake_blob_count;
         *len = profile->fake_blob_lens[idx];
         return profile->fake_blobs[idx];
     }

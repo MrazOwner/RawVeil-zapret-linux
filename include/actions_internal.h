@@ -98,6 +98,10 @@ typedef struct rv_port_range {
 typedef struct rv_compiled_profile {
     char name[RV_MAX_NAME];
     /* Multi-blob fake rotation (--fake-blob=a,b,c). */
+    int quic_fingerprint_rotate; /* random version + DCID length */
+    int quic_crypto_reverse; /* emit the second CRYPTO half first */
+    int quic_vn;        /* 0 off, 1 VN + Initial, 2 VN only */
+    int quic_dcid_rotate; /* decoy Initial gets a fresh random DCID */
     int psh_mode;       /* 0 = last segment, 1 = first, 2 = none */
     int ack_mode;       /* ACK disorder: 0 none, 1 plus, 2 minus, 3 alt */
     unsigned ack_delta;
@@ -107,6 +111,7 @@ typedef struct rv_compiled_profile {
     unsigned char *fake_blobs[4];
     size_t fake_blob_lens[4];
     int fake_blob_count;
+    unsigned fake_blob_next; /* round-robin cursor, per profile */
     int data_escalate;             /* watch the data phase of this profile */
     unsigned data_slow_kbps;       /* below this rate a window is "slow"  */
     unsigned long long data_min_bytes; /* ignore the connection ramp-up   */

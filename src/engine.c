@@ -1066,6 +1066,38 @@ int compile_one_profile(rv_engine *engine, const rv_config *cfg,
      */
     {
         const char *ackd = profile_str(cfg, src->name, "ack_disorder", "");
+        {
+            const char *fpr = profile_str(cfg, src->name,
+                                         "quic_fingerprint_rotate", "false");
+
+            profile->quic_fingerprint_rotate =
+                (strcmp(fpr, "true") == 0 || strcmp(fpr, "yes") == 0 ||
+                 strcmp(fpr, "on") == 0 || strcmp(fpr, "1") == 0);
+            const char *crev = profile_str(cfg, src->name,
+                                           "quic_crypto_reverse", "false");
+
+            profile->quic_crypto_reverse =
+                (strcmp(crev, "true") == 0 || strcmp(crev, "yes") == 0 ||
+                 strcmp(crev, "on") == 0 || strcmp(crev, "1") == 0);
+            const char *vnm = profile_str(cfg, src->name, "quic_vn", "off");
+
+            profile->quic_vn = 0;
+            if (strcmp(vnm, "decoy") == 0) {
+                profile->quic_vn = 1;
+            } else if (strcmp(vnm, "only") == 0) {
+                profile->quic_vn = 2;
+            } else if (strcmp(vnm, "off") != 0 && vnm[0] != '\0') {
+                LOG_WARN("profile '%s': quic_vn must be off|decoy|only "
+                         "(got '%s')", src->name, vnm);
+            }
+            const char *rot = profile_str(cfg, src->name,
+                                          "quic_dcid_rotate", "false");
+
+            profile->quic_dcid_rotate = (strcmp(rot, "true") == 0 ||
+                                         strcmp(rot, "yes") == 0 ||
+                                         strcmp(rot, "on") == 0 ||
+                                         strcmp(rot, "1") == 0);
+        }
         const char *bsq = profile_str(cfg, src->name, "badseq", "");
 
         profile->ack_mode = 0;
@@ -1097,8 +1129,9 @@ int compile_one_profile(rv_engine *engine, const rv_config *cfg,
 
             profile->badseq_delta = v > 0 ? (unsigned)v : 0;
             if (profile->badseq_delta > 0 && profile->fake_bad_checksum == 0) {
-                LOG_WARN("profile '%s': badseq without badsum may attract a "
-                         "server RST; consider --fooling=badsum", src->name);
+                profile->fake_bad_checksum = 1;
+                LOG_INFO("profile '%s': badseq enabled badsum automatically",
+                         src->name);
             }
         }
         const char *psh = profile_str(cfg, src->name, "psh_disorder", "");
@@ -1145,8 +1178,37 @@ int compile_one_profile(rv_engine *engine, const rv_config *cfg,
             }
             profile->split_order_len = k;
             if (k == 0) {
-                LOG_WARN("profile '%s': disorder_order has no indices",
-                         src->name);
+                LOG_ERROR("profile '%s': disorder_order has no indices",
+                          src->name);
+                return -1;
+            }
+            {
+                int a;
+                int b;
+
+                for (a = 0; a < k; a++) {
+                    if ((int)profile->split_order[a] >= profile->segments) {
+                        LOG_ERROR("profile '%s': disorder_order index %u is "
+                                  "outside 0..%d", src->name,
+                                  profile->split_order[a],
+                                  profile->segments - 1);
+                        return -1;
+                    }
+                    for (b = a + 1; b < k; b++) {
+                        if (profile->split_order[a] == profile->split_order[b]) {
+                            LOG_ERROR("profile '%s': disorder_order repeats "
+                                      "index %u", src->name,
+                                      profile->split_order[a]);
+                            return -1;
+                        }
+                    }
+                }
+                if (k != profile->segments) {
+                    LOG_ERROR("profile '%s': disorder_order has %d indices, "
+                              "expected %d (one per segment)", src->name, k,
+                              profile->segments);
+                    return -1;
+                }
             }
         } else if (order[0] != '\0') {
             LOG_WARN("profile '%s': disorder_order must be "

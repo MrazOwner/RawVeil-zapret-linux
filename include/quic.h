@@ -50,6 +50,12 @@ typedef struct rv_quic_info {
  * Returns 1 for a plausible QUIC long/short header, 0 for "not QUIC",
  * -1 for a malformed/truncated QUIC-looking packet.
  */
+/* Builds an RFC 9000 version negotiation packet (version 0, version list).
+ * Returns the packet length, or 0 when the output buffer is too small. */
+size_t rv_quic_build_version_negotiation(const uint8_t *dcid, size_t dcid_len,
+                                         const uint8_t *scid, size_t scid_len,
+                                         uint8_t *out, size_t out_size);
+
 int rv_quic_parse(const uint8_t *data, size_t len, rv_quic_info *info);
 
 /*

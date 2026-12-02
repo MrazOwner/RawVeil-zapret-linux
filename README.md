@@ -265,6 +265,23 @@ sudo ./tools/rvbench.sh --baseline --save-best
 **копирует лучший по числу рабочих сайтов конфиг** в `etc/presets/best.conf`,
 a ранжирование — в `etc/presets/best-ranking.txt`. Пишется только когда
 
+## Где какой приём работает
+
+| Приём | TLS (ClientHello) | HTTP (plain) | Data-фаза |
+|---|---|---|---|
+| `--split-pos=1/2/half/end-10` | да | да | да |
+| `--split-pos=sni/sni-mid/midsld` | да | нет (нет SNI) | нет |
+| `--split-pos=method+2` | нет (нет метода) | да | да |
+| `disorder_order`, `psh_disorder` | да | да | да |
+| `ack_disorder`, `badseq` | да | да | да |
+| `--fake-*`, `--fake-blob` | да (фейк = ClientHello) | частично | нет |
+| `data_escalate` | да (после handshake) | нет | да |
+| `quic_*` | нет | нет | только QUIC/UDP |
+
+`disorder_order=custom:` валидируется при загрузке: длина должна совпадать с
+`segments`, индексы уникальны и в диапазоне `0..segments-1`, иначе профиль не
+`--fooling=badsum` включает badsum автоматически.
+
 ## Что обходит и что нет
 
 | Сценарий | Обход | Комментарий |

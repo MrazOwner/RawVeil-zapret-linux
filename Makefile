@@ -69,6 +69,15 @@ $(BUILD)/tls_test: tests/tls_test.c src/tls_parser.c src/l7.c src/quic.c \
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/tls_test.c \
 	      src/tls_parser.c src/l7.c src/quic.c $(LDLIBS)
 
+$(BUILD)/fuzz_test: tests/fuzz_test.c src/l7.c src/quic.c src/tls_parser.c \
+                  include/quic.h include/l7.h include/tls_parser.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/fuzz_test.c \
+	      src/l7.c src/quic.c src/tls_parser.c $(LDLIBS)
+
+$(BUILD)/quic_vn_test: tests/quic_vn_test.c src/quic.c include/quic.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/quic_vn_test.c \
+	      src/quic.c $(LDLIBS)
+
 $(BUILD)/quic_test: tests/quic_test.c src/quic.c include/quic.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/quic_test.c src/quic.c \
 	      $(LDLIBS)
@@ -151,6 +160,18 @@ $(BUILD)/dataphase_engine_test: tests/dataphase_engine_test.c \
 	      src/netbuild.c src/sender.c src/tracker.c src/config.c src/log.c \
 	      src/packet.c $(LDLIBS)
 
+$(BUILD)/split_plan_test: tests/split_plan_test.c src/actions/split.c \
+                        src/engine.c src/hostlist.c src/dataphase.c \
+                        $(wildcard src/actions/*.c) src/tls_parser.c \
+                        src/l7.c src/quic.c src/netbuild.c src/sender.c \
+                        src/tracker.c src/config.c src/log.c src/packet.c \
+                        include/*.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/split_plan_test.c \
+	      src/engine.c src/hostlist.c src/dataphase.c \
+	      $(wildcard src/actions/*.c) src/tls_parser.c src/l7.c src/quic.c \
+	      src/netbuild.c src/sender.c src/tracker.c src/config.c src/log.c \
+	      src/packet.c $(LDLIBS)
+
 $(BUILD)/fake_blob_test: tests/fake_blob_test.c src/actions/fake.c \
                         src/log.c src/tls_parser.c src/netbuild.c \
                         include/*.h | $(BUILD)
@@ -184,11 +205,14 @@ TEST_BINS := $(BUILD)/tls_test $(BUILD)/quic_test \
              $(BUILD)/hostlist_test $(BUILD)/hostlist_e2e_test \
              $(BUILD)/hostlist_cache_test $(BUILD)/dataphase_test \
              $(BUILD)/dataphase_engine_test \
-             $(BUILD)/fake_blob_test
+             $(BUILD)/quic_vn_test $(BUILD)/fuzz_test \
+             $(BUILD)/fake_blob_test $(BUILD)/split_plan_test
 
 test: $(TEST_BINS) $(TARGET)
 	./$(BUILD)/tls_test
 	./$(BUILD)/quic_test
+	./$(BUILD)/quic_vn_test
+	./$(BUILD)/fuzz_test
 	./$(BUILD)/dns_test
 	./$(BUILD)/dns_cache_test
 	./$(BUILD)/netbuild_test
@@ -205,6 +229,7 @@ test: $(TEST_BINS) $(TARGET)
 	./$(BUILD)/dataphase_test
 	./$(BUILD)/dataphase_engine_test
 	./$(BUILD)/fake_blob_test
+	./$(BUILD)/split_plan_test
 	./$(TARGET) grab-hello www.wikipedia.org -o $(BUILD)/grab-hello.bin
 	@test -s $(BUILD)/grab-hello.bin
 	./tests/smoke_test.sh
@@ -257,3 +282,7 @@ check:
 	$(MAKE) debug
 	$(MAKE) test
 	$(MAKE) debug-test
+
+# Long deterministic run; the short one runs inside make test.
+fuzz: $(BUILD)/fuzz_test
+	./$(BUILD)/fuzz_test 200000
