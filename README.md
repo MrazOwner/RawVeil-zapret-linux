@@ -169,6 +169,71 @@ sudo ./tools/rvbench.sh --baseline
 sudo ./tools/soak.sh -n 50 --keep
 ```
 
+## Стратегии
+
+| `strategy` | proto | Поведение |
+|---|---|---|
+| `multisplit` | tcp | режет payload на `segments` сегментов, `split-rev` меняет порядок |
+| `fakedsplit` | tcp | фейки + разрез (`fake-order` задаёт порядок) |
+| `hostfakesplit` | tcp | fake ClientHello с SNI той же длины, затем реальный/разрезанный |
+| `fake` | any | только фейки, оригинал по `replace_original` |
+| `disorder` | tcp | `multisplit` + `split-rev` (сегменты в обратном порядке) |
+| `fake_session` | udp | фейки на первых пакетах потока |
+| `quic_crypto_split` | udp | расшифровка QUIC Initial, разрез CRYPTO, два валидных Initial |
+| `quic_fragment` | udp | IP-фрагментация UDP/QUIC |
+| `quic_block` | udp | не переотправлять QUIC (браузер уходит в TCP) |
+| `none` | any | passthrough |
+
+## Стадии и политика
+
+Профиль — это стадия сценария. Ключи: `stage` (номер), `timeout_ms`,
+`on_verified` (`bypass` — отпустить поток после ServerHello, `capture` —
+держать и десинхронизировать data-фазу), `on_rst` / `on_timeout` (`next` /
+`bypass` / `block`), `next_on_fail` (явная следующая стадия; алиас `fallback`).
+Цепочка `||` в `args` создаёт стадии автоматически (`p`, `p__2`, …).
+
+Успешные пары «SNI → профиль/стадия» складываются в SNI-кэш, поэтому повторное
+соединение к тому же домену сразу начинается с рабочей стадии.
+
+## Примеры сервисов
+
+```ini
+# Discord: разрезать первый байт, затем fake-разрез; после handshake отпустить
+[profile.discord_tls]
+enabled = true
+filter_proto = tcp
+filter_ports = 443
+filter_l7 = tls
+lists = lists/discord.txt
+args = --desync=multisplit --split-pos=1 --splits=2 || \
+       --desync=fakedsplit -f 2 --ttl-min=3 --ttl-max=7 --fake-sni-rotate
+on_verified = bypass
+on_rst = next
+on_timeout = next
+
+# SoundCloud: только handshake, HTTP/2 media не трогаем
+[profile.soundcloud]
+enabled = true
+filter_proto = tcp
+filter_ports = 443
+filter_l7 = tls
+lists = lists/soundcloud.txt
+args = --desync=multisplit --split-pos=middle --split-rev --splits=2 --seqovl=652
+on_verified = bypass
+```
+
+## Что обходит и что нет
+
+| Сценарий | Обход | Комментарий |
+|---|---|---|
+| Блокировка по SNI (TLS) | да | разрез/фейки ClientHello |
+| Блокировка по SNI (QUIC) | частично | `quic_crypto_split`, decoy Initial, блок QUIC → TCP |
+| Фильтрация по домену (DNS) | да | `--dns-doh` / `--dns-dot` + `intercept_plain` |
+| RST-инъекция после ClientHello | да | стадия с `on_rst=next` уходит на другую тактику |
+| Throttling data-фазы | частично | `--post-hello-split`, `--wssize`, стадии с `capture` |
+| TLS-hijack (чужой сертификат) | нет | нужен DoH/DoT, при перехвате по IP — только туннель |
+| Блокировка по IP | нет | нужен туннель/VPN |
+
 ## Диагностика
 
 * `sudo nft list table inet rawveil` — таблица должна исчезать после `off`.
