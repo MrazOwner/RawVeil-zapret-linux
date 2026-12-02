@@ -4,6 +4,18 @@
 #include "hostlist.h"
 #include "actions_internal.h"
 
+/* Loads the auto hostlist into memory once; lookups then avoid file I/O. */
+static void hostlist_cache_open(rv_engine *engine)
+{
+    if (engine == NULL || engine->cfg == NULL ||
+        !engine->cfg->global.auto_hostlist) {
+        return;
+    }
+    (void)rv_hostlist_cache_init(&engine->hostlist,
+                                 engine->cfg->global.auto_hostlist_file,
+                                 (long)engine->cfg->global.auto_hostlist_ttl);
+}
+
 
 
 const char *profile_str(const rv_config *cfg, const char *name,
@@ -1245,6 +1257,7 @@ rv_engine *engine_create_common(const rv_config *cfg,
         return NULL;
     }
     engine->cfg = cfg;
+    hostlist_cache_open(engine);
     /* TC egress suppresses the original before userspace sees it. */
     engine->redirect_original = 1;
     rv_strlcpy(engine->base_dir, sizeof(engine->base_dir),
@@ -1324,6 +1337,7 @@ int rv_engine_reload(rv_engine *engine, const rv_config *cfg,
     engine->profiles = profiles;
     engine->profile_count = profile_count;
     engine->cfg = cfg;
+    hostlist_cache_open(engine);
     engine->redirect_original = 1;
     engine->sni_cache_count = 0;
     memset(engine->sni_cache, 0, sizeof(engine->sni_cache));
@@ -1357,6 +1371,7 @@ void rv_engine_destroy(rv_engine *engine)
     }
     rv_tracker_destroy(engine->tracker);
     rv_sender_destroy(engine->sender);
+    rv_hostlist_cache_free(&engine->hostlist);
     free(engine);
 }
 
@@ -1712,8 +1727,7 @@ rv_compiled_profile *find_profile(rv_engine *engine,
         engine->cfg->global.auto_hostlist &&
         engine->cfg->global.auto_hostlist_profile[0] != '\0' &&
         sni != NULL && *sni != '\0' &&
-        rv_hostlist_contains(engine->cfg->global.auto_hostlist_file, sni,
-                             (long)engine->cfg->global.auto_hostlist_ttl)) {
+        rv_hostlist_cache_contains(&engine->hostlist, sni)) {
         rv_compiled_profile *learned =
             find_profile_by_name(engine,
                                  engine->cfg->global.auto_hostlist_profile);
@@ -2985,8 +2999,9 @@ static void auto_hostlist_note_failure(rv_engine *engine,
     if (engine->cfg->global.auto_hostlist_file[0] == '\0') {
         return;
     }
-    (void)rv_hostlist_learn(engine->cfg->global.auto_hostlist_file, view->sni,
-                            (long)engine->cfg->global.auto_hostlist_ttl, 0);
+    (void)rv_hostlist_cache_learn(&engine->hostlist, view->sni);
+    (void)rv_hostlist_cache_flush(&engine->hostlist, (long)time(NULL),
+                                  RV_HOSTLIST_FLUSH_INTERVAL);
 }
 
 rv_flow_disposition flow_advance(rv_engine *engine,

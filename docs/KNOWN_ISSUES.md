@@ -52,10 +52,7 @@ Rule: one item per commit, each fix ships with a regression test and a green
 `auto_hostlist`, `auto_hostlist_profile` (имя профиля-приёмника) и права на
 запись `auto_hostlist_file`.
 
-## Обучение без применения
+## Auto hostlist: состояние
 
-`auto_hostlist` запоминает домены на терминальном `RST`/timeout. Сквозной тест
-«обучение → выбор профиля» пока отсутствует: модуль (`hostlist_test`, 25
-проверок) и стадийная машина покрыты, но связка `flow_advance` + `find_profile`
-проверена только по логам.
-
+`auto_hostlist_profile`. Список держится в памяти движка (`rv_hostlist_cache`),
+`rv_hostlist_cache_reload()` при перезагрузке конфига.

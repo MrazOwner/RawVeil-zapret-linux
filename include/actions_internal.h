@@ -4,6 +4,7 @@
 #ifndef RV_ACTIONS_INTERNAL_H
 #define RV_ACTIONS_INTERNAL_H
 
+#include "hostlist.h"
 #include "strategies.h"
 
 #include "l7.h"
@@ -213,6 +214,7 @@ struct rv_engine {
     size_t sni_cache_count;
     time_t sni_cache_saved_at;   /* last successful write, 0 = never */
     int sni_cache_dirty;         /* changes not yet flushed             */
+    rv_hostlist_cache hostlist;  /* auto hostlist, memory resident      */
     unsigned auto_ttl_hop;
     time_t auto_ttl_updated;
     /* Number of flows with an armed stage timer (fast path guard). */
