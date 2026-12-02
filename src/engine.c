@@ -99,9 +99,16 @@ int profile_sni_mode(const rv_config *cfg, const char *name, int *out)
     } else if (strcasecmp(value, "midsld") == 0) {
         /* middle of the second-level domain (www.youtube.com -> youtube) */
         *out = 4;
+    } else if (strcasecmp(value, "half") == 0) {
+        *out = 6; /* middle of the whole payload */
+    } else if (strcasecmp(value, "end-10") == 0) {
+        *out = 7; /* ten bytes before the end of the payload */
+    } else if (strcasecmp(value, "method+2") == 0) {
+        *out = 8; /* just past "GET " / "POST " in a plain HTTP request */
     } else {
         LOG_ERROR("profile '%s': invalid split_sni '%s' "
-                  "(false|start|middle|end|midsld)", name, value);
+                  "(false|start|middle|end|midsld|half|end-10|method+2)",
+                  name, value);
         return -1;
     }
     return 0;
@@ -1051,6 +1058,67 @@ int compile_one_profile(rv_engine *engine, const rv_config *cfg,
      * Make the first emitted segment avoid a complete SNI:
      * before-SNI split needs normal order; after-SNI split needs reverse.
      */
+    /*
+     * disorder_order = reverse | rotate | custom:2,0,1
+     * Gives explicit control over the emission permutation: a stateless DPI
+     * that inspects only the first segment can be fed an arbitrary slice, not
+     * just the tail (split_reverse) or the head.
+     */
+    {
+        const char *psh = profile_str(cfg, src->name, "psh_disorder", "");
+
+        profile->psh_mode = 0;
+        if (strcmp(psh, "first") == 0) {
+            profile->psh_mode = 1;
+        } else if (strcmp(psh, "none") == 0) {
+            profile->psh_mode = 2;
+        } else if (psh[0] != '\0' && strcmp(psh, "false") != 0) {
+            LOG_WARN("profile '%s': psh_disorder must be first|none "
+                     "(got '%s')", src->name, psh);
+        }
+    }
+    {
+        const char *order = profile_str(cfg, src->name, "disorder_order", "");
+
+        profile->split_order_len = 0;
+        if (strcmp(order, "reverse") == 0) {
+            profile->split_reverse = 1;
+        } else if (strcmp(order, "rotate") == 0) {
+            int k;
+
+            for (k = 0; k < profile->segments; k++) {
+                profile->split_order[k] =
+                    (unsigned char)((k + 1) % profile->segments);
+            }
+            profile->split_order_len = profile->segments;
+        } else if (strncmp(order, "custom:", 7) == 0) {
+            char list[64];
+            char *save = NULL;
+            char *tok;
+            int k = 0;
+
+            rv_strlcpy(list, sizeof(list), order + 7);
+            for (tok = strtok_r(list, ",", &save);
+                 tok != NULL && k < 8; tok = strtok_r(NULL, ",", &save)) {
+                long v = strtol(rv_trim(tok), NULL, 10);
+
+                if (v < 0) {
+                    v = 0;
+                }
+                profile->split_order[k++] = (unsigned char)v;
+            }
+            profile->split_order_len = k;
+            if (k == 0) {
+                LOG_WARN("profile '%s': disorder_order has no indices",
+                         src->name);
+            }
+        } else if (order[0] != '\0') {
+            LOG_WARN("profile '%s': disorder_order must be "
+                     "reverse|rotate|custom:i,j,k (got '%s')",
+                     src->name, order);
+        }
+    }
+
     if (profile->split_sni_mode == 1 && profile->split_reverse) {
         LOG_WARN("profile '%s': split_sni=start with split_reverse would "
                  "send the hostname first; forcing split_reverse=false",
@@ -2270,7 +2338,8 @@ int apply_tcp_strategy(rv_engine *engine, rv_compiled_profile *profile,
      * which defeats DPI that only parses the first segment but does not
      * reassemble the stream.
      */
-    if (target && profile->split_sni_mode != 0 && tls.has_sni &&
+    if (target && profile->split_sni_mode >= 1 &&
+        profile->split_sni_mode <= 4 && tls.has_sni &&
         tls.sni_len > 0 && tls.sni_offset < pkt->payload_len) {
         size_t candidate = tls.sni_offset;
 
@@ -2287,6 +2356,38 @@ int apply_tcp_strategy(rv_engine *engine, rv_compiled_profile *profile,
                       "(sni=%s offset=%zu len=%zu)",
                       profile->name, profile->split_sni_mode, split_pos,
                       tls.sni, tls.sni_offset, tls.sni_len);
+        }
+    }
+    /*
+     * Payload-relative cut positions.  These do not depend on a parsed SNI, so
+     * they also work for plain HTTP: method+2 puts the cut right after the
+     * request method, which is where several DPIs stop matching.
+     */
+    if (target && (profile->split_sni_mode == 6 ||
+                   profile->split_sni_mode == 7 ||
+                   profile->split_sni_mode == 8)) {
+        const uint8_t *payload = frame + pkt->payload_off;
+        size_t candidate = split_pos;
+
+        if (profile->split_sni_mode == 6) {
+            candidate = pkt->payload_len / 2;
+        } else if (profile->split_sni_mode == 7) {
+            candidate = pkt->payload_len > 12 ? pkt->payload_len - 10 : 1;
+        } else {
+            size_t k;
+
+            for (k = 0; k + 1 < pkt->payload_len; k++) {
+                if (payload[k] == ' ') {
+                    candidate = k + 2;
+                    break;
+                }
+            }
+        }
+        if (candidate > 0 && candidate < pkt->payload_len) {
+            split_pos = candidate;
+            LOG_DEBUG("profile '%s': payload-relative split mode=%d at %zu "
+                      "(len=%zu)", profile->name, profile->split_sni_mode,
+                      split_pos, (size_t)pkt->payload_len);
         }
     }
     /*

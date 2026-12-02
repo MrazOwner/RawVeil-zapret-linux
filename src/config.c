@@ -135,6 +135,7 @@ static const struct {
     const char *key;
 } args_strings[] = {
     { "--fake-sni", "fake_sni" },
+    { "--disorder-order", "disorder_order" },
     { "--fake-blob", "fake_blob" },
     { "--seqovl-sni", "seqovl_sni" },
     { "--udp-fake-blob", "udp_fake_blob" },
@@ -448,6 +449,15 @@ static int args_apply_flag(rv_profile *prof, const char *flag,
         }
         if (strcasecmp(value, "midsld") == 0) {
             return profile_set_string(prof, "split_sni", "midsld");
+        }
+        if (strcasecmp(value, "half") == 0 ||
+            strcasecmp(value, "end-10") == 0 ||
+            strcasecmp(value, "method+2") == 0) {
+            return profile_set_string(prof, "split_sni", value);
+        }
+        if (strcasecmp(value, "sni-mid") == 0) {
+            /* middle of the SNI host_name */
+            return profile_set_string(prof, "split_sni", "middle");
         }
         if (strcasecmp(value, "random") == 0) {
             return profile_set_string(prof, "random_split", "true");

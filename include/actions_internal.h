@@ -98,6 +98,9 @@ typedef struct rv_port_range {
 typedef struct rv_compiled_profile {
     char name[RV_MAX_NAME];
     /* Multi-blob fake rotation (--fake-blob=a,b,c). */
+    int psh_mode; /* 0 = last segment, 1 = first, 2 = none */
+    unsigned char split_order[8]; /* explicit emit order for split segments */
+    int split_order_len;          /* 0 = use split_reverse as before        */
     unsigned char *fake_blobs[4];
     size_t fake_blob_lens[4];
     int fake_blob_count;
@@ -247,6 +250,8 @@ typedef struct rv_tcp_plan {
     size_t end[RV_MAX_SEGMENTS + 1];
     size_t logical[RV_MAX_SEGMENTS + 1];
     size_t count;
+    int psh_mode; /* 0 = PSH on the final segment, 1 = first emitted,
+                   * 2 = no PSH at all */
 } rv_tcp_plan;
 /* ===================== Bypass policy (stage machine) ==================== */
 
@@ -503,5 +508,9 @@ size_t rv_engine_profile_stats(rv_engine *engine, rv_profile_stats_row *rows,
                                size_t max);
 int rv_engine_profile_info(rv_engine *engine, size_t index,
                            rv_profile_info *out);
+
+/* Multi-blob fake rotation: round-robin over the configured list. */
+const uint8_t *rv_fake_blob(const rv_compiled_profile *profile,
+                            size_t *len);
 
 #endif /* RV_ACTIONS_INTERNAL_H */

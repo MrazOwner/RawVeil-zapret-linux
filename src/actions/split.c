@@ -18,6 +18,7 @@ int build_tcp_plan(const rv_compiled_profile *profile, size_t split_pos,
         return -1;
     }
     memset(plan, 0, sizeof(*plan));
+    plan->psh_mode = profile->psh_mode;
     boundaries[0] = 0;
 
     if (profile->split_extra_one && segments == 2 && split_pos > 1) {
@@ -57,7 +58,15 @@ int build_tcp_plan(const rv_compiled_profile *profile, size_t split_pos,
          * that only inspects the first segment sees a non-TLS-looking tail
          * first and may skip the flow.
          */
-        i = profile->split_reverse ? (segments - 1 - step) : step;
+        if (profile->split_order_len > 0) {
+            /* Explicit permutation: custom:2,0,1 / rotate / reverse. */
+            i = profile->split_order[step % (size_t)profile->split_order_len];
+            if (i >= segments) {
+                i = segments - 1;
+            }
+        } else {
+            i = profile->split_reverse ? (segments - 1 - step) : step;
+        }
         start = boundaries[i];
         end = boundaries[i + 1];
         if (segments == 2 && i == 1 && profile->seqovl > 0) {
@@ -83,7 +92,16 @@ int emit_tcp_plan(rv_engine *engine, const rv_tcp_plan *plan,
     for (k = from; k < to && k < plan->count; k++) {
         uint8_t flags = pkt->tcp_flags;
 
-        if (plan->logical[k] + 1 < plan->count) {
+        int keep_psh;
+
+        if (plan->psh_mode == 2) {
+            keep_psh = 0;
+        } else if (plan->psh_mode == 1) {
+            keep_psh = (k == from); /* first emitted segment */
+        } else {
+            keep_psh = plan->logical[k] + 1 >= plan->count;
+        }
+        if (!keep_psh) {
             flags &= (uint8_t)~0x08u; /* clear PSH */
         }
         if (send_tcp_chunks(engine, frame, frame_len, pkt,

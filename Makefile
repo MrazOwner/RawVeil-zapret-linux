@@ -151,6 +151,15 @@ $(BUILD)/dataphase_engine_test: tests/dataphase_engine_test.c \
 	      src/netbuild.c src/sender.c src/tracker.c src/config.c src/log.c \
 	      src/packet.c $(LDLIBS)
 
+$(BUILD)/fake_blob_test: tests/fake_blob_test.c src/actions/fake.c \
+                        src/log.c src/tls_parser.c src/netbuild.c \
+                        include/*.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/fake_blob_test.c \
+	      src/engine.c src/hostlist.c src/dataphase.c \
+	      $(wildcard src/actions/*.c) src/tls_parser.c src/l7.c src/quic.c \
+	      src/netbuild.c src/sender.c src/tracker.c src/config.c src/log.c \
+	      src/packet.c $(LDLIBS)
+
 $(BUILD)/dataphase_test: tests/dataphase_test.c src/dataphase.c \
                           include/dataphase.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/dataphase_test.c \
@@ -174,7 +183,8 @@ TEST_BINS := $(BUILD)/tls_test $(BUILD)/quic_test \
              $(BUILD)/config_test $(BUILD)/strategies_test \
              $(BUILD)/hostlist_test $(BUILD)/hostlist_e2e_test \
              $(BUILD)/hostlist_cache_test $(BUILD)/dataphase_test \
-             $(BUILD)/dataphase_engine_test
+             $(BUILD)/dataphase_engine_test \
+             $(BUILD)/fake_blob_test
 
 test: $(TEST_BINS) $(TARGET)
 	./$(BUILD)/tls_test
@@ -194,6 +204,7 @@ test: $(TEST_BINS) $(TARGET)
 	./$(BUILD)/hostlist_cache_test
 	./$(BUILD)/dataphase_test
 	./$(BUILD)/dataphase_engine_test
+	./$(BUILD)/fake_blob_test
 	./$(TARGET) grab-hello www.wikipedia.org -o $(BUILD)/grab-hello.bin
 	@test -s $(BUILD)/grab-hello.bin
 	./tests/smoke_test.sh
