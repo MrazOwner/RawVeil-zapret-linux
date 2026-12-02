@@ -36,6 +36,9 @@
 #define RV_MAX_FAKE_COUNT 16
 #define RV_MAX_SEGMENTS 8
 #define RV_MAX_FAKE_PAYLOAD 4096
+/* Largest fake payload that still fits the path MTU with IP and
+ * TCP/UDP headers; larger blobs made sendto() fail with EMSGSIZE. */
+#define RV_MAX_WIRE_FAKE 1200
 #define RV_MAX_FILTER_SNI 1024
 #define RV_MAX_LIST_PATTERNS 8192
 #define RV_MAX_LIST_LINE 512

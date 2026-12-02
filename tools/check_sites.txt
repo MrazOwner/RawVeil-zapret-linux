@@ -1,24 +1,39 @@
 # RawVeil checker: one domain per line, '#' starts a comment.
-# Add your own sites here freely.
+# Grouped by what you actually use; add your own freely.
 
-# YouTube
+# --- YouTube / video ---
 www.youtube.com
 youtu.be
+m.youtube.com
 i.ytimg.com
-# rr1---sn-4g5e6nez.googlevideo.com
+www.google.com
+# googlevideo CDN hostnames rotate; add the one from your browser if needed
 
-# Discord
+# --- Discord ---
 discord.com
+www.discord.com
 gateway.discord.gg
 cdn.discordapp.com
+media.discordapp.net
 
-# SoundCloud
+# --- SoundCloud ---
 soundcloud.com
+www.soundcloud.com
 api-v2.soundcloud.com
 i1.sndcdn.com
+m.sndcdn.com
 
-# Google / misc
-www.google.com
+# --- general / social ---
 www.wikipedia.org
 www.cloudflare.com
 vk.com
+github.com
+reddit.com
+x.com
+www.instagram.com
+www.twitch.tv
+open.spotify.com
+
+# --- other big services (useful as broken/whole control) ---
+www.netflix.com
+discordstatus.com

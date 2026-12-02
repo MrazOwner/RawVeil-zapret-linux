@@ -32,6 +32,7 @@ while [ $# -gt 0 ]; do
         --keep-logs) KEEP_LOGS=1 ;;
         --no-flush) FLUSH=0 ;;
         --save-best) SAVE_BEST=1 ;;
+        --dns-doh) DOH=1 ;;
         -s|--sites) shift; SITES=${1:-} ;;
         -b|--bin) shift; BIN=${1:-} ;;
         -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
@@ -108,7 +109,9 @@ run_check() {
 
 collect_configs() {
     local f
-    for f in "$ROOT"/etc/*.conf "$ROOT"/etc/presets/*.conf; do
+    for f in "$ROOT"/etc/*.conf "$ROOT"/etc/presets/*.conf \
+             "$ROOT"/etc/matrix/*.conf "$ROOT"/etc/variants/*.conf \
+             "$ROOT"/etc/best/*.conf; do
         [ -f "$f" ] || continue
         f=${f#"$ROOT"/}
         if [ -n "$ONLY" ]; then
@@ -136,7 +139,8 @@ while IFS= read -r cfg; do
     log=$OUTDIR/$tag.log
 
     stop_daemon
-    "$BIN" on --foreground --config "$cfg" --log-level info >"$log" 2>&1 &
+    "$BIN" on --foreground --config "$cfg" --log-level info \
+        $([ "${DOH:-0}" = 1 ] && printf -- '--dns-doh') >"$log" 2>&1 &
     RV_PID=$!
     started=0
     for _ in $(seq 1 $((START_WAIT * 10))); do

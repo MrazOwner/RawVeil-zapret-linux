@@ -67,3 +67,19 @@ sudo ./tools/soak.sh -n 10                              # 10 циклов ста
 2. `cert_mismatch` → включить `--dns-doh` (в конфиге `[doh]`), это единственное лечение.
 3. `tls_fail` на одном сервисе → попробовать другой профиль из `etc/`.
 4. Ничего не помогает → `sudo ./tools/rvbench.sh --save-best` и взять `best.conf`.
+
+## 6. Автоматический подбор (одна команда)
+
+```sh
+sudo ./tools/rvauto.sh             # 34 конфига + baseline, ~8 минут
+sudo ./tools/rvauto.sh --no-doh    # если DoH ломает сеть
+```
+
+Что делает: генерирует `etc/matrix/*.conf` (4 позиции разреза x 2 порядка x 2 сегмента x fake-стадия + 2 варианта с блокировкой QUIC),
+прогоняет каждый через `rvcheck` (26 доменов: YouTube, Discord, SoundCloud, соцсети),
+ранжирует по числу рабочих сайтов и сохраняет победителя в `etc/presets/best.conf`
+(+ `best-ranking.txt`).
+
+```sh
+sudo ./build/rawveil on --config etc/presets/best.conf --dns-doh --foreground
+```

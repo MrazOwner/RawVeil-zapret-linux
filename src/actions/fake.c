@@ -541,6 +541,9 @@ static int load_one_blob(rv_engine *engine, rv_compiled_profile *profile,
     }
     len = fread(data, 1, RV_MAX_FAKE_PAYLOAD, fp);
     fclose(fp);
+    if (len > RV_MAX_WIRE_FAKE) {
+        len = RV_MAX_WIRE_FAKE; /* keep the frame within the path MTU */
+    }
     if (len == 0) {
         free(data);
         return -1;
@@ -631,6 +634,11 @@ void load_fake_payload(rv_engine *engine, rv_compiled_profile *profile,
         return;
     }
     length = fread(data, 1, RV_MAX_FAKE_PAYLOAD, fp);
+    if (length > RV_MAX_WIRE_FAKE) {
+        LOG_WARN("profile %s: fake payload truncated to %d bytes to fit the path MTU",
+                 profile->name, RV_MAX_WIRE_FAKE);
+        length = RV_MAX_WIRE_FAKE;
+    }
     if (ferror(fp)) {
         LOG_WARN("profile '%s': error reading fake_payload '%s'",
                  profile->name, path);
