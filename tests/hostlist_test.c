@@ -50,6 +50,15 @@ int main(void)
     check(rv_hostlist_learn(path, "soundcloud.com", 3600, 0) == 0,
           "learning the same domain refreshes it");
     check(rv_hostlist_count(path, 3600) == 1, "refresh does not duplicate");
+    /* 2b. suffix matching on a label boundary */
+    check(rv_hostlist_contains(path, "www.soundcloud.com", 3600) == 1,
+          "learned parent matches a subdomain");
+    check(rv_hostlist_contains(path, "api.eu.soundcloud.com", 3600) == 1,
+          "learned parent matches a deep subdomain");
+    check(rv_hostlist_contains(path, "evilsoundcloud.com", 3600) == 0,
+          "no match without a label boundary");
+    check(rv_hostlist_contains(path, ".soundcloud.com", 3600) == 0,
+          "leading-dot query is not a valid domain");
 
     /* 3. TTL: write an old entry by hand */
     fp = fopen(path, "w");

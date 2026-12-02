@@ -117,9 +117,20 @@ struct contains_ctx {
 static int contains_visit(const char *name, long ts, void *ctx)
 {
     struct contains_ctx *state = ctx;
+    size_t nlen;
+    size_t dlen;
 
     (void)ts;
     if (strcasecmp(name, state->domain) == 0) {
+        state->found = 1;
+        return 1;
+    }
+    /* The stored entry may be a parent of the queried host:
+     * "youtube.com" covers "www.youtube.com", never "evilyoutube.com". */
+    nlen = strlen(name);
+    dlen = strlen(state->domain);
+    if (dlen > nlen + 1 && state->domain[dlen - nlen - 1] == '.' &&
+        strcasecmp(state->domain + dlen - nlen, name) == 0) {
         state->found = 1;
         return 1;
     }

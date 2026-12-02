@@ -24,7 +24,8 @@ int rv_hostlist_valid_domain(const char *domain);
 int rv_hostlist_learn(const char *path, const char *domain, long ttl_seconds,
                       size_t max_entries);
 
-/* 1 when the domain is present and not older than ttl_seconds. */
+/* 1 when the domain is present and not older than ttl_seconds.  A learned
+ * parent domain also matches its subdomains on a label boundary. */
 int rv_hostlist_contains(const char *path, const char *domain,
                          long ttl_seconds);
 
