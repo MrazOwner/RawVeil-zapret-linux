@@ -184,9 +184,236 @@ static int rewrite_visit(const char *name, long ts, void *ctx)
     return 0;
 }
 
+/* ------------------------------------------------------------------ */
+/* In-memory cache                                                     */
+/* ------------------------------------------------------------------ */
+
+static int cache_reserve(rv_hostlist_cache *cache, size_t need)
+{
+    char *names;
+    long *stamps;
+    size_t slots = cache->slots == 0 ? 64 : cache->slots;
+
+    if (need <= cache->slots) {
+        return 0;
+    }
+    while (slots < need) {
+        slots *= 2;
+    }
+    names = realloc(cache->names, slots * RV_HOSTLIST_NAME_MAX);
+    if (names == NULL) {
+        return -1;
+    }
+    cache->names = names;
+    stamps = realloc(cache->stamps, slots * sizeof(*stamps));
+    if (stamps == NULL) {
+        return -1;
+    }
+    cache->stamps = stamps;
+    cache->slots = slots;
+    return 0;
+}
+
+static char *cache_name(rv_hostlist_cache *cache, size_t index)
+{
+    return cache->names + index * RV_HOSTLIST_NAME_MAX;
+}
+
+static const char *cache_cname(const rv_hostlist_cache *cache, size_t index)
+{
+    return cache->names + index * RV_HOSTLIST_NAME_MAX;
+}
+
+static int domain_matches(const char *stored, const char *query)
+{
+    size_t nlen = strlen(stored);
+    size_t dlen = strlen(query);
+
+    if (strcasecmp(stored, query) == 0) {
+        return 1;
+    }
+    /* Parent matches subdomains on a label boundary. */
+    return dlen > nlen + 1 && query[dlen - nlen - 1] == '.' &&
+           strcasecmp(query + dlen - nlen, stored) == 0;
+}
+
+void rv_hostlist_cache_free(rv_hostlist_cache *cache)
+{
+    if (cache == NULL) {
+        return;
+    }
+    free(cache->names);
+    free(cache->stamps);
+    memset(cache, 0, sizeof(*cache));
+}
+
+int rv_hostlist_cache_init(rv_hostlist_cache *cache, const char *path,
+                           long ttl_seconds)
+{
+    if (cache == NULL || path == NULL) {
+        return -1;
+    }
+    memset(cache, 0, sizeof(*cache));
+    snprintf(cache->path, sizeof(cache->path), "%s", path);
+    cache->ttl = ttl_seconds;
+    return rv_hostlist_cache_reload(cache);
+}
+
+int rv_hostlist_cache_reload(rv_hostlist_cache *cache)
+{
+    FILE *fp;
+    char line[RV_HOSTLIST_LINE_MAX];
+    long now = (long)time(NULL);
+
+    if (cache == NULL || cache->path[0] == '\0') {
+        return -1;
+    }
+    if (cache->dirty) {
+        /* Unsaved learned entries win over the file: flush, then reload. */
+        (void)rv_hostlist_cache_flush(cache, now, 0);
+    }
+    cache->count = 0;
+    fp = fopen(cache->path, "r");
+    if (fp == NULL) {
+        return 0;
+    }
+    while (fgets(line, sizeof(line), fp) != NULL) {
+        char *sep;
+        long ts;
+
+        line[strcspn(line, "\r\n")] = '\0';
+        if (line[0] == '\0' || line[0] == '#') {
+            continue;
+        }
+        sep = strpbrk(line, " \t");
+        if (sep == NULL) {
+            continue;
+        }
+        *sep = '\0';
+        ts = strtol(sep + 1, NULL, 10);
+        if (cache->ttl > 0 && now - ts > cache->ttl) {
+            continue;
+        }
+        if (!rv_hostlist_valid_domain(line)) {
+            continue;
+        }
+        if (cache->count >= RV_HOSTLIST_CACHE_MAX) {
+            break;
+        }
+        if (cache_reserve(cache, cache->count + 1) < 0) {
+            break;
+        }
+        {
+            char *dst = cache_name(cache, cache->count);
+            size_t n = strlen(line);
+
+            if (n >= RV_HOSTLIST_NAME_MAX) {
+                n = RV_HOSTLIST_NAME_MAX - 1;
+            }
+            memcpy(dst, line, n);
+            dst[n] = '\0';
+        }
+        cache->stamps[cache->count] = ts;
+        cache->count++;
+    }
+    fclose(fp);
+    return 0;
+}
+
+int rv_hostlist_cache_contains(const rv_hostlist_cache *cache,
+                               const char *domain)
+{
+    size_t i;
+
+    if (cache == NULL || domain == NULL || *domain == '\0' ||
+        cache->count == 0) {
+        return 0;
+    }
+    for (i = 0; i < cache->count; i++) {
+        if (domain_matches(cache_cname(cache, i), domain)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int rv_hostlist_cache_learn(rv_hostlist_cache *cache, const char *domain)
+{
+    size_t i;
+    size_t oldest = 0;
+
+    if (cache == NULL || !rv_hostlist_valid_domain(domain)) {
+        return -1;
+    }
+    for (i = 0; i < cache->count; i++) {
+        if (strcasecmp(cache_cname(cache, i), domain) == 0) {
+            cache->stamps[i] = (long)time(NULL);
+            cache->dirty = 1;
+            return 0;
+        }
+    }
+    if (cache->count >= RV_HOSTLIST_CACHE_MAX) {
+        for (i = 1; i < cache->count; i++) {
+            if (cache->stamps[i] < cache->stamps[oldest]) {
+                oldest = i;
+            }
+        }
+        i = oldest;
+    } else {
+        if (cache_reserve(cache, cache->count + 1) < 0) {
+            return -1;
+        }
+        i = cache->count++;
+    }
+    snprintf(cache_name(cache, i), RV_HOSTLIST_NAME_MAX, "%s", domain);
+    cache->stamps[i] = (long)time(NULL);
+    cache->dirty = 1;
+    return 1;
+}
+
+int rv_hostlist_cache_flush(rv_hostlist_cache *cache, long now, long interval)
+{
+    char tmp[520];
+    FILE *fp;
+    size_t i;
+
+    if (cache == NULL || cache->path[0] == '\0' || !cache->dirty) {
+        return 0;
+    }
+    if (interval > 0 && cache->last_flush > 0 &&
+        now - cache->last_flush < interval) {
+        return 0; /* too soon: keep it dirty */
+    }
+    if (snprintf(tmp, sizeof(tmp), "%s.tmp", cache->path) < 0 ||
+        strlen(tmp) >= sizeof(tmp)) {
+        return -1;
+    }
+    fp = fopen(tmp, "w");
+    if (fp == NULL) {
+        return -1;
+    }
+    for (i = 0; i < cache->count; i++) {
+        if (fprintf(fp, "%s %ld\n", cache_cname(cache, i), cache->stamps[i]) <
+            0) {
+            fclose(fp);
+            (void)unlink(tmp);
+            return -1;
+        }
+    }
+    fclose(fp);
+    if (rename(tmp, cache->path) != 0) {
+        (void)unlink(tmp);
+        return -1;
+    }
+    cache->dirty = 0;
+    cache->last_flush = now;
+    return 1;
+}
+
 int rv_hostlist_learn(const char *path, const char *domain, long ttl_seconds,
                       size_t max_entries)
 {
+
     char tmp[512];
     struct rewrite_ctx state;
     int live;

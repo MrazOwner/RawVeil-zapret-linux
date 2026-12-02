@@ -142,6 +142,11 @@ $(BUILD)/hostlist_e2e_test: tests/hostlist_e2e_test.c src/hostlist.c \
 	      src/tls_parser.c src/l7.c src/quic.c src/netbuild.c src/sender.c \
 	      src/tracker.c src/config.c src/log.c src/packet.c $(LDLIBS)
 
+$(BUILD)/hostlist_cache_test: tests/hostlist_cache_test.c src/hostlist.c \
+                              src/log.c | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/hostlist_cache_test.c \
+	      src/hostlist.c src/log.c $(LDLIBS)
+
 $(BUILD)/hostlist_test: tests/hostlist_test.c src/hostlist.c \
                          src/log.c include/hostlist.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/hostlist_test.c \
@@ -153,7 +158,8 @@ TEST_BINS := $(BUILD)/tls_test $(BUILD)/quic_test \
              $(BUILD)/tracker_test $(BUILD)/netlink_test \
              $(BUILD)/engine_test $(BUILD)/auto_rx_test \
              $(BUILD)/config_test $(BUILD)/strategies_test \
-             $(BUILD)/hostlist_test $(BUILD)/hostlist_e2e_test
+             $(BUILD)/hostlist_test $(BUILD)/hostlist_e2e_test \
+             $(BUILD)/hostlist_cache_test
 
 test: $(TEST_BINS) $(TARGET)
 	./$(BUILD)/tls_test
@@ -170,6 +176,7 @@ test: $(TEST_BINS) $(TARGET)
 	./$(BUILD)/strategies_test
 	./$(BUILD)/hostlist_test
 	./$(BUILD)/hostlist_e2e_test
+	./$(BUILD)/hostlist_cache_test
 	./$(TARGET) grab-hello www.wikipedia.org -o $(BUILD)/grab-hello.bin
 	@test -s $(BUILD)/grab-hello.bin
 	./tests/smoke_test.sh

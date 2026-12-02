@@ -32,4 +32,37 @@ int rv_hostlist_contains(const char *path, const char *domain,
 /* Number of live (non-expired) entries; -1 when the file cannot be read. */
 int rv_hostlist_count(const char *path, long ttl_seconds);
 
+/*
+ * In-memory mirror of the hostlist file.  Selection runs for every new flow,
+ * so reading the file each time is wasteful: load once, search in memory, and
+ * flush writes at most once per interval (same idea as the SNI cache).
+ */
+#define RV_HOSTLIST_FLUSH_INTERVAL 5
+#define RV_HOSTLIST_CACHE_MAX RV_HOSTLIST_MAX_ENTRIES
+
+typedef struct rv_hostlist_cache {
+    char path[512];
+    long ttl;
+    char *names;    /* count * RV_HOSTLIST_NAME_MAX bytes, flat buffer */
+    long *stamps;
+    size_t count;
+    size_t slots;   /* allocated capacity */
+    int dirty;      /* memory differs from disk */
+    long last_flush;
+} rv_hostlist_cache;
+
+/* Loads the file (missing file is not an error: the cache starts empty). */
+int rv_hostlist_cache_init(rv_hostlist_cache *cache, const char *path,
+                           long ttl_seconds);
+void rv_hostlist_cache_free(rv_hostlist_cache *cache);
+/* Re-reads the file, dropping pending in-memory changes only if clean. */
+int rv_hostlist_cache_reload(rv_hostlist_cache *cache);
+/* Memory-only lookup with parent-domain matching; no file I/O. */
+int rv_hostlist_cache_contains(const rv_hostlist_cache *cache,
+                               const char *domain);
+/* Memory-only learn: refreshes or inserts, evicts the oldest at the cap. */
+int rv_hostlist_cache_learn(rv_hostlist_cache *cache, const char *domain);
+/* Writes the file when dirty and at least interval seconds have passed. */
+int rv_hostlist_cache_flush(rv_hostlist_cache *cache, long now, long interval);
+
 #endif /* RV_HOSTLIST_H */
