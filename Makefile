@@ -102,7 +102,7 @@ $(BUILD)/netlink_test: tests/netlink_test.c src/netlink.c src/log.c \
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/netlink_test.c \
 	      src/netlink.c src/log.c
 
-$(BUILD)/engine_test: tests/engine_test.c src/engine.c $(wildcard src/actions/*.c) src/tls_parser.c \
+$(BUILD)/engine_test: tests/engine_test.c src/engine.c src/hostlist.c $(wildcard src/actions/*.c) src/tls_parser.c \
                       src/l7.c src/quic.c src/netbuild.c src/sender.c src/tracker.c \
                       src/config.c src/log.c src/packet.c \
                       include/*.h | $(BUILD)
@@ -111,7 +111,7 @@ $(BUILD)/engine_test: tests/engine_test.c src/engine.c $(wildcard src/actions/*.
 	      src/sender.c src/tracker.c src/config.c src/log.c src/packet.c \
 	      $(LDLIBS)
 
-$(BUILD)/auto_rx_test: tests/auto_rx_test.c src/engine.c $(wildcard src/actions/*.c) \
+$(BUILD)/auto_rx_test: tests/auto_rx_test.c src/engine.c src/hostlist.c $(wildcard src/actions/*.c) \
                         src/tls_parser.c src/l7.c src/quic.c src/netbuild.c \
                         src/sender.c src/tracker.c src/config.c src/log.c \
                         src/packet.c include/*.h | $(BUILD)
@@ -125,7 +125,7 @@ $(BUILD)/config_test: tests/config_test.c src/config.c src/log.c \
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/config_test.c \
 	      src/config.c src/log.c $(LDLIBS)
 
-$(BUILD)/strategies_test: tests/strategies_test.c src/engine.c $(wildcard src/actions/*.c) \
+$(BUILD)/strategies_test: tests/strategies_test.c src/engine.c src/hostlist.c $(wildcard src/actions/*.c) \
                           src/tls_parser.c src/l7.c src/quic.c \
                           src/netbuild.c src/sender.c src/tracker.c \
                           src/config.c src/log.c src/packet.c \

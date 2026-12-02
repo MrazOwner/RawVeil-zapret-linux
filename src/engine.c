@@ -1,6 +1,7 @@
 /* Strategy engine: flow state machine, stage/profile selection,
  * RX analyser (ServerHello/RST/ICMP), SNI cache, Auto-TTL. */
 
+#include "hostlist.h"
 #include "actions_internal.h"
 
 
@@ -2940,6 +2941,30 @@ rv_compiled_profile *find_next_profile(rv_engine *engine,
  * to the next stage, hand the flow back to the kernel, or block it.  This is
  * the only place where a working profile can be replaced.
  */
+/*
+ * Auto hostlist: remember an SNI that exhausted every stage.  Never learn from
+ * flows we desynchronised ourselves (view->handled) and never learn plain IP
+ * literals - rv_hostlist_learn() rejects anything that is not a hostname.
+ */
+static void auto_hostlist_note_failure(rv_engine *engine,
+                                      const rv_tracker_view *view)
+{
+    if (engine == NULL || view == NULL || engine->cfg == NULL) {
+        return;
+    }
+    if (!engine->cfg->global.auto_hostlist) {
+        return;
+    }
+    if (view->sni[0] == '\0' || view->handled) {
+        return;
+    }
+    if (engine->cfg->global.auto_hostlist_file[0] == '\0') {
+        return;
+    }
+    (void)rv_hostlist_learn(engine->cfg->global.auto_hostlist_file, view->sni,
+                            (long)engine->cfg->global.auto_hostlist_ttl, 0);
+}
+
 rv_flow_disposition flow_advance(rv_engine *engine,
                                         const rv_flow_key *key,
                                         rv_tracker_view *view,
@@ -3036,6 +3061,9 @@ rv_flow_disposition flow_advance(rv_engine *engine,
     view->handled = 0;
     view->stage_deadline_ms = 0;
     engine->stats.flow_bypasses++;
+    if (kind == RV_FAILURE_RST || kind == RV_FAILURE_TIMEOUT) {
+        auto_hostlist_note_failure(engine, view);
+    }
     LOG_WARN("policy: %s -> bypass (no further stage for %s:%u -> %s:%u "
              "sni=%s, last profile %s)",
              failure_name(kind), src, (unsigned)key->sport, dst,
