@@ -475,6 +475,7 @@ void rv_config_defaults(rv_config *cfg)
     rv_strlcpy(cfg->global.auto_hostlist_file,
                sizeof(cfg->global.auto_hostlist_file), "auto_hostlist.txt");
     cfg->global.auto_hostlist_ttl = 604800;
+    cfg->global.auto_hostlist_profile[0] = '\0';
     cfg->global.auto_ttl = 1;
     rv_strlcpy(cfg->global.auto_ttl_targets,
                sizeof(cfg->global.auto_ttl_targets),
@@ -885,6 +886,10 @@ static int assign_global(rv_config *cfg, const char *key, const char *value)
         }
         cfg->global.tx_mark = (uint32_t)mark;
         return 0;
+    }
+    if (strcmp(key, "auto_hostlist_profile") == 0) {
+        return set_string(cfg->global.auto_hostlist_profile,
+                          sizeof(cfg->global.auto_hostlist_profile), value);
     }
     if (strcmp(key, "auto_hostlist") == 0) {
         return parse_bool_setting(key, value, &cfg->global.auto_hostlist);

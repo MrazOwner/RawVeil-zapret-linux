@@ -580,7 +580,10 @@ static int dot_connect_next(rv_dns *dns)
         SSL_set_fd(ssl, fd);
         if (server->hostname[0] != '\0') {
             SSL_set_tlsext_host_name(ssl, server->hostname);
-            SSL_set1_host(ssl, server->hostname);
+            /* SSL_set1_host() is deprecated in OpenSSL 4.0; set the
+             * hostname on the verify params instead (same check, all versions). */
+            X509_VERIFY_PARAM_set1_host(SSL_get0_param(ssl),
+                                        server->hostname, 0);
         } else {
             X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), server->ip);
         }

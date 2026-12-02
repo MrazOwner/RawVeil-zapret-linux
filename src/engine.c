@@ -1701,6 +1701,30 @@ rv_compiled_profile *find_profile(rv_engine *engine,
                                          const rv_tracker_view *view,
                                          unsigned l7, const char *sni)
 {
+    /*
+     * Auto hostlist: a domain learned from failed handshakes is routed to the
+     * profile named by [global] auto_hostlist_profile.  Checked before the
+     * static rules because such a profile carries no lists of its own; manual
+     * profiles still win when they match, since they are returned first below
+     * only when the learned set does not contain this SNI.
+     */
+    if (engine != NULL && engine->cfg != NULL &&
+        engine->cfg->global.auto_hostlist &&
+        engine->cfg->global.auto_hostlist_profile[0] != '\0' &&
+        sni != NULL && *sni != '\0' &&
+        rv_hostlist_contains(engine->cfg->global.auto_hostlist_file, sni,
+                             (long)engine->cfg->global.auto_hostlist_ttl)) {
+        rv_compiled_profile *learned =
+            find_profile_by_name(engine,
+                                 engine->cfg->global.auto_hostlist_profile);
+
+        if (learned != NULL && profile_matches(learned, pkt, l7, sni)) {
+            LOG_DEBUG("auto hostlist: sni=%s -> profile=%s", sni,
+                      learned->name);
+            return learned;
+        }
+    }
+
     rv_compiled_profile *best = NULL;
     rv_sni_cache_entry *cache = sni_cache_find(engine, sni, 0);
     uint64_t failed = view != NULL ? view->failed_profiles : 0;

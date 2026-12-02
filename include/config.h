@@ -44,6 +44,8 @@ typedef struct rv_global_config {
     int auto_hostlist;
     char auto_hostlist_file[RV_MAX_PATH];
     int auto_hostlist_ttl;
+    /* Profile applied to learned domains ("auto hostlist" sink). */
+    char auto_hostlist_profile[128];
 } rv_global_config;
 
 typedef struct rv_tracking_config {
