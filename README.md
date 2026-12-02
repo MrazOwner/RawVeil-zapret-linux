@@ -222,6 +222,16 @@ args = --desync=multisplit --split-pos=middle --split-rev --splits=2 --seqovl=65
 on_verified = bypass
 ```
 
+## Auto hostlist
+
+`[global] auto_hostlist = true` включает обучение: домены, на которых
+десинхронизация провалилась (`RST`/timeout на терминальной стадии), попадают в
+`auto_hostlist.txt` (`домен <unix_ts>`), успешный `ServerHello` обновляет метку.
+Список живёт `auto_hostlist_ttl` секунд (по умолчанию 7 дней), ограничен 4096
+записями (вытесняются самые старые), пишется атомарно. Выученный родительский
+домен покрывает поддомены по границе метки: `youtube.com` → `www.youtube.com`,
+но не `evilyoutube.com`. В профилях `hostlist = ...` — синоним `lists =`.
+
 ## Что обходит и что нет
 
 | Сценарий | Обход | Комментарий |
