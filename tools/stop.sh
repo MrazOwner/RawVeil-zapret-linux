@@ -11,6 +11,8 @@ BIN="$ROOT/build/rawveil"
 [ -x "$BIN" ] || { echo "build first: make" >&2; exit 1; }
 
 pidfiles=(
+    /run/rawveil.pid
+    /var/run/rawveil.pid
     /run/rawveil/rawveil.pid
     /var/run/rawveil/rawveil.pid
     /tmp/rawveil.pid

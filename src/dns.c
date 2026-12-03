@@ -86,6 +86,16 @@ struct rv_dns {
     int cache_ttl;
     int negative_ttl;
     /*
+     * One persistent DoH transfer handle.  A fresh curl_easy_init() per
+     * query means a full TCP+TLS+HTTP/2 handshake for every single lookup,
+     * which is what made pages crawl when RawVeil owned :53.  Reusing the
+     * handle keeps the connection warm, so a cache miss costs one RTT.
+     */
+    pthread_mutex_t doh_lock;
+    CURL *doh_curl;
+    struct curl_slist *doh_headers;
+    struct curl_slist *doh_resolve;
+    /*
      * Plain-DNS fallback (fallback_to_system=true, strict=false,
      * block_plain=false).  Queries leave through sockets marked with tx_mark,
      * so TC egress bypasses them: an unmarked plain query would be
@@ -704,13 +714,27 @@ static void url_host_port(const char *url, char *host, size_t hostsz,
     }
 }
 
+static void doh_handle_reset(rv_dns *dns)
+{
+    if (dns->doh_curl != NULL) {
+        curl_easy_cleanup(dns->doh_curl);
+        dns->doh_curl = NULL;
+    }
+    if (dns->doh_headers != NULL) {
+        curl_slist_free_all(dns->doh_headers);
+        dns->doh_headers = NULL;
+    }
+    if (dns->doh_resolve != NULL) {
+        curl_slist_free_all(dns->doh_resolve);
+        dns->doh_resolve = NULL;
+    }
+}
+
 static int doh_exchange(rv_dns *dns, const uint8_t *query, size_t query_len,
                         uint8_t *out, size_t outsz, size_t *out_len)
 {
     CURL *curl;
     CURLcode rc;
-    struct curl_slist *headers = NULL;
-    struct curl_slist *resolve = NULL;
     struct doh_buffer buf;
     char host[256];
     char port[16];
@@ -745,30 +769,38 @@ static int doh_exchange(rv_dns *dns, const uint8_t *query, size_t query_len,
     snprintf(resolve_entry, sizeof(resolve_entry), "%s:%s:%s",
              host, port, ipbuf);
 
-    curl = curl_easy_init();
-    if (curl == NULL) {
-        return -1;
-    }
-    headers = curl_slist_append(headers,
+    pthread_mutex_lock(&dns->doh_lock);
+    if (dns->doh_curl == NULL) {
+        curl = curl_easy_init();
+        if (curl == NULL) {
+            pthread_mutex_unlock(&dns->doh_lock);
+            return -1;
+        }
+        dns->doh_headers = curl_slist_append(dns->doh_headers,
                                 "Content-Type: application/dns-message");
-    headers = curl_slist_append(headers,
+        dns->doh_headers = curl_slist_append(dns->doh_headers,
                                 "Accept: application/dns-message");
-    resolve = curl_slist_append(resolve, resolve_entry);
-    curl_easy_setopt(curl, CURLOPT_URL, dns->endpoint);
-    curl_easy_setopt(curl, CURLOPT_POST, 1L);
+        dns->doh_resolve = curl_slist_append(dns->doh_resolve,
+                                resolve_entry);
+        curl_easy_setopt(curl, CURLOPT_URL, dns->endpoint);
+        curl_easy_setopt(curl, CURLOPT_POST, 1L);
+        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, dns->doh_headers);
+        curl_easy_setopt(curl, CURLOPT_RESOLVE, dns->doh_resolve);
+        curl_easy_setopt(curl, CURLOPT_NOPROXY, "*");
+        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, doh_write_cb);
+        curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS,
+                         (long)RV_DNS_TIMEOUT_MS);
+        curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, (long)RV_DNS_TIMEOUT_MS);
+        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
+        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
+        curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_2TLS);
+        curl_easy_setopt(curl, CURLOPT_TCP_KEEPALIVE, 1L);
+        dns->doh_curl = curl;
+    }
+    curl = dns->doh_curl;
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &buf);
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, query);
     curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, (long)query_len);
-    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
-    curl_easy_setopt(curl, CURLOPT_RESOLVE, resolve);
-    curl_easy_setopt(curl, CURLOPT_NOPROXY, "*");
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, doh_write_cb);
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &buf);
-    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS,
-                     (long)RV_DNS_TIMEOUT_MS);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, (long)RV_DNS_TIMEOUT_MS);
-    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
-    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
-    curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_2TLS);
     rc = curl_easy_perform(curl);
     if (rc == CURLE_OK && buf.len >= 12 && buf.len <= outsz &&
         memcmp(buf.data, query, 2) == 0) {
@@ -777,9 +809,14 @@ static int doh_exchange(rv_dns *dns, const uint8_t *query, size_t query_len,
     } else {
         rc = CURLE_RECV_ERROR;
     }
-    curl_slist_free_all(headers);
-    curl_slist_free_all(resolve);
-    curl_easy_cleanup(curl);
+    if (rc != CURLE_OK) {
+        /*
+         * Drop the handle so a dead keep-alive connection cannot poison all
+         * later lookups; the next query rebuilds it from scratch.
+         */
+        doh_handle_reset(dns);
+    }
+    pthread_mutex_unlock(&dns->doh_lock);
     free(buf.data);
     return rc == CURLE_OK ? 0 : -1;
 }
@@ -1490,6 +1527,15 @@ rv_dns *rv_dns_start(const rv_config *cfg, char *err, size_t errlen)
         (void)snprintf(err, errlen, "cannot init DNS queue");
         return NULL;
     }
+    if (pthread_mutex_init(&dns->doh_lock, NULL) != 0) {
+        pthread_cond_destroy(&dns->queue_cond);
+        pthread_mutex_destroy(&dns->queue_lock);
+        pthread_mutex_destroy(&dns->dot_lock);
+        pthread_mutex_destroy(&dns->cache_lock);
+        free(dns);
+        (void)snprintf(err, errlen, "cannot init DNS DoH mutex");
+        return NULL;
+    }
     if (parse_listen(cfg->doh.listen, host, sizeof(host),
                      port, sizeof(port)) < 0) {
         (void)snprintf(err, errlen, "invalid dns.listen");
@@ -1652,9 +1698,13 @@ void rv_dns_stop(rv_dns *dns)
         SSL_CTX_free(dns->ssl_ctx);
     }
     if (dns->mode_doh) {
+        pthread_mutex_lock(&dns->doh_lock);
+        doh_handle_reset(dns);
+        pthread_mutex_unlock(&dns->doh_lock);
         curl_global_cleanup();
     }
     pthread_cond_destroy(&dns->queue_cond);
+    pthread_mutex_destroy(&dns->doh_lock);
     pthread_mutex_destroy(&dns->queue_lock);
     pthread_mutex_destroy(&dns->dot_lock);
     pthread_mutex_destroy(&dns->cache_lock);

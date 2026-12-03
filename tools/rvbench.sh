@@ -24,6 +24,7 @@ SAVE_BEST=0
 BASELINE=0
 FLUSH=1
 KEEP_LOGS=0
+JOBS="6"
 SITES=""
 BIN=""
 
@@ -44,6 +45,7 @@ while [ $# -gt 0 ]; do
         --no-flush) FLUSH=0 ;;
         --save-best) SAVE_BEST=1 ;;
         --dns-doh) DOH=1 ;;
+        -j|--jobs) shift; JOBS=${1:-6} ;;
         -i|--interface) shift; IFACE=${1:-} ;;
         -s|--sites) shift; SITES=${1:-} ;;
         -b|--bin) shift; BIN=${1:-} ;;
@@ -83,6 +85,9 @@ stop_daemon() {
         wait "$RV_PID" 2>/dev/null
     fi
     RV_PID=""
+    # Remove stale pid files / leftover instances; otherwise the next config
+    # dies with "another rawveil instance holds /var/run/rawveil.pid".
+    "$ROOT/tools/stop.sh" >/dev/null 2>&1 || true
     leftovers
 }
 
@@ -110,7 +115,7 @@ run_check() {
     json=$OUTDIR/$tag.json
     table=$OUTDIR/$tag.table
     python3 "$ROOT/tools/rvcheck.py" -s "$SITES" --timeout 3 \
-        --json-out "$json" >"$table" 2>"$OUTDIR/$tag.err" || true
+        --json-out "$json" -j "${JOBS:-6}" >"$table" 2>"$OUTDIR/$tag.err" || true
     cat "$table"          # stream the per-site table right away
     if [ -s "$json" ]; then
         CHECK_STATS=$(summarize <"$json")
@@ -177,7 +182,7 @@ while IFS= read -r cfg; do
     run_check "$tag"
     ROWS+=("$cfg|$CHECK_STATS")
     _ok=$(top_ok "$CHECK_STATS")
-    if [ -n "$_ok" ] && [ "$_ok" -gt "$BEST_OK" ]; then
+    if [ "${_ok:-0}" -gt "${BEST_OK:--1}" ]; then
         BEST_OK=$_ok
         BEST_CFG=$cfg
     fi
