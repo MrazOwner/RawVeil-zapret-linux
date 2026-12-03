@@ -309,8 +309,3 @@ $(BUILD)/rv-tui: src/tui/main.c src/tui/screen.c src/tui/screen.h | $(BUILD)
 
 # The dashboard is part of the normal build so it can never be stale.
 all: $(BUILD)/rv-tui
-
-ROOT_SHELL := sudo
-# DNS redirect safety checks (needs root + nft; skips otherwise).
-dns-test:
-	@$(ROOT_SHELL) ./tests/dns_redirect_test.sh

@@ -44,11 +44,6 @@ typedef struct rv_global_config {
     int auto_hostlist;
     char auto_hostlist_file[RV_MAX_PATH];
     int auto_hostlist_ttl;
-    /* DNS handling: who serves DNS and when the redirect is installed. */
-    char dns_provider[16];  /* none | builtin | external */
-    char dns_enforce[16];   /* off | while_bypass | always   */
-    char dns_external_addr[64]; /* host:port when provider=external */
-    int dns_exclude_local;      /* keep 127/8, RFC1918, link-local intact */
     /* Profile applied to learned domains ("auto hostlist" sink). */
     char auto_hostlist_profile[128];
 } rv_global_config;
