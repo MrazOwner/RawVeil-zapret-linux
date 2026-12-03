@@ -52,10 +52,32 @@
 #define RV_DEFAULT_QUEUE_NUM 200
 #define RV_NFQ_RCVBUF (4u * 1024u * 1024u)
 #define RV_NFQ_MAXLEN 8192
-#define RV_NFQ_SNAPLEN 0xffff
+/*
+ * Snaplen sent to userspace.  Verdicts never rewrite the packet they were
+ * handed: ACCEPT passes the original skb, and actions that need to send an
+ * altered packet build a fresh one.  So truncating our *copy* costs nothing
+ * functionally, while a 64 KiB snaplen forced the kernel to copy up to 64 KiB
+ * per queued packet (a GSO super-packet) for every connection on the box.
+ * One MSS plus headers is all the parser ever needs.
+ */
+#define RV_NFQ_SNAPLEN 2048
 #define RV_NFQ_BUF_SIZE (RV_NFQ_SNAPLEN + 0x1000)
+/*
+ * How many packets of a connection take the slow path (kernel -> userspace ->
+ * verdict).  Outgoing needs SYN + ClientHello + a few data packets for the
+ * escalation ladder; incoming only needs enough to learn RST/timeout.  Every
+ * extra packet here is a full netlink round trip on *every* connection a
+ * browser opens, which is what makes the machine feel slow when RawVeil runs.
+ */
 #define RV_QUEUE_ORIGINAL_PACKETS 25
-#define RV_QUEUE_REPLY_PACKETS 10
+#define RV_QUEUE_REPLY_PACKETS 4
+/*
+ * Byte cutoff: a connection only needs the slow path while its first few
+ * kilobytes are on the wire.  Without it a single 4 MB download burns the full
+ * packet budget on 1.4 KB segments that we cannot do anything with anyway.
+ */
+#define RV_QUEUE_ORIGINAL_BYTES 2500
+#define RV_QUEUE_REPLY_BYTES 2000
 #define RV_TICK_MS 200
 /* External helpers (nft) must never hang start-up or shutdown. */
 #define RV_CHILD_TIMEOUT_MS 3000
@@ -445,14 +467,25 @@ static int rs_append(char *buf, size_t bufsz, size_t *off, const char *fmt, ...)
 }
 
 static int build_ruleset(const rv_config *cfg, int queue_num, int intercept_dns,
-                         char *buf, size_t bufsz, char *err, size_t errlen)
+                         int byte_cut, char *buf, size_t bufsz, char *err,
+                         size_t errlen)
 {
     rv_port_list tcp;
     rv_port_list udp;
     size_t off = 0;
+    char byte_clause[64];
+    char reply_clause[64];
 
     memset(&tcp, 0, sizeof(tcp));
     memset(&udp, 0, sizeof(udp));
+    byte_clause[0] = '\0';
+    reply_clause[0] = '\0';
+    if (byte_cut) {
+        (void)snprintf(byte_clause, sizeof(byte_clause),
+                       "ct original bytes < %d ", RV_QUEUE_ORIGINAL_BYTES);
+        (void)snprintf(reply_clause, sizeof(reply_clause),
+                       "ct reply bytes < %d ", RV_QUEUE_REPLY_BYTES);
+    }
     collect_target_ports(cfg, &tcp, &udp);
 
     if (rs_append(buf, bufsz, &off,
@@ -474,16 +507,18 @@ static int build_ruleset(const rv_config *cfg, int queue_num, int intercept_dns,
     }
     if (tcp.count > 0 &&
         rs_append(buf, bufsz, &off,
-                  "\t\ttcp dport { %s } ct original packets < %d "
+                  "\t\ttcp dport { %s } ct original packets < %d %s"
                   "counter queue num %d bypass\n",
-                  tcp.text, RV_QUEUE_ORIGINAL_PACKETS, queue_num) < 0) {
+                  tcp.text, RV_QUEUE_ORIGINAL_PACKETS, byte_clause,
+                  queue_num) < 0) {
         goto overflow;
     }
     if (udp.count > 0 &&
         rs_append(buf, bufsz, &off,
-                  "\t\tudp dport { %s } ct original packets < %d "
+                  "\t\tudp dport { %s } ct original packets < %d %s"
                   "counter queue num %d bypass\n",
-                  udp.text, RV_QUEUE_ORIGINAL_PACKETS, queue_num) < 0) {
+                  udp.text, RV_QUEUE_ORIGINAL_PACKETS, byte_clause,
+                  queue_num) < 0) {
         goto overflow;
     }
     if (rs_append(buf, bufsz, &off,
@@ -491,11 +526,11 @@ static int build_ruleset(const rv_config *cfg, int queue_num, int intercept_dns,
                   "\tchain prerouting {\n"
                   "\t\ttype filter hook prerouting priority mangle; "
                   "policy accept;\n"
-                  "\t\tiifname != \"lo\" ct reply packets < %d "
+                  "\t\tiifname != \"lo\" ct reply packets < %d %s"
                   "counter queue num %d bypass\n"
                   "\t}\n"
                   "}\n",
-                  RV_QUEUE_REPLY_PACKETS, queue_num) < 0) {
+                  RV_QUEUE_REPLY_PACKETS, reply_clause, queue_num) < 0) {
         goto overflow;
     }
     return 0;
@@ -891,16 +926,34 @@ rv_capture *rv_capture_open(const rv_config *cfg, const char *ifname,
     rv_capture_nft_cleanup();
     {
         char script[4096];
+        char first_err[192];
 
-        if (build_ruleset(cfg, cap->queue_num, cap->intercept_dns, script,
-                          sizeof(script), err, errlen) < 0) {
+        first_err[0] = '\0';
+        if (build_ruleset(cfg, cap->queue_num, cap->intercept_dns, 1,
+                          script, sizeof(script), err, errlen) < 0) {
             free(cap);
             return NULL;
         }
         LOG_DEBUG("nftables ruleset:\n%s", script);
         if (nft_apply(script, err, errlen) < 0) {
-            free(cap);
-            return NULL;
+            /*
+             * Conntrack byte counters need a recent kernel.  Retry with the
+             * packet-count-only ruleset so an old nft/kernel degrades to the
+             * previous behaviour instead of refusing to start.
+             */
+            (void)snprintf(first_err, sizeof(first_err), "%s", err);
+            if (build_ruleset(cfg, cap->queue_num, cap->intercept_dns, 0,
+                              script, sizeof(script), err, errlen) < 0) {
+                free(cap);
+                return NULL;
+            }
+            LOG_DEBUG("nftables ruleset (no byte cutoff):\n%s", script);
+            if (nft_apply(script, err, errlen) < 0) {
+                free(cap);
+                return NULL;
+            }
+            LOG_WARN("capture: byte cutoff unsupported (%s); falling back to "
+                     "packet-count cutoff only", first_err);
         }
     }
     cap->table_installed = 1;
