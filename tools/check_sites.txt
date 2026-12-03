@@ -37,3 +37,18 @@ open.spotify.com
 # --- other big services (useful as broken/whole control) ---
 www.netflix.com
 discordstatus.com
+
+# --- YouTube / googlevideo (concrete hosts, patterns cannot be resolved) ---
+redirector.googlevideo.com
+manifest.googlevideo.com
+i.ytimg.com
+i9.ytimg.com
+yt3.ggpht.com
+yt4.ggpht.com
+m.youtube.com
+www.youtube.com
+youtu.be
+www.googleapis.com
+youtubei.googleapis.com
+play.googleapis.com
+redirector.gvt1.com

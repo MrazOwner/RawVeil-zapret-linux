@@ -1,0 +1,45 @@
+# YouTube video / Google CDN domains and patterns.
+# Used by profiles via:  lists = lists/googlevideo.txt
+# Plain names also match their subdomains on a label boundary; globs are
+# accepted as well.
+
+# --- video delivery ---
+googlevideo.com
+*.googlevideo.com
+redirector.googlevideo.com
+manifest.googlevideo.com
+rr*.googlevideo.com
+
+# --- YouTube front-end ---
+youtube.com
+*.youtube.com
+m.youtube.com
+www.youtube.com
+youtu.be
+*.youtu.be
+youtube-nocookie.com
+*.youtube-nocookie.com
+
+# --- thumbnails, images, static ---
+ytimg.com
+*.ytimg.com
+i.ytimg.com
+i9.ytimg.com
+yt3.ggpht.com
+yt4.ggpht.com
+ggpht.com
+*.ggpht.com
+
+# --- Google video CDN helpers ---
+gvt1.com
+*.gvt1.com
+gvt2.com
+*.gvt2.com
+googleusercontent.com
+*.googleusercontent.com
+googlevideousercontent.com
+
+# --- Google APIs used by the player ---
+www.googleapis.com
+youtubei.googleapis.com
+play.googleapis.com

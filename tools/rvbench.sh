@@ -16,6 +16,17 @@
 set -u
 
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+# defaults for every optional flag (set -u is on later)
+ONLY=""
+DOH=0
+IFACE=""
+SAVE_BEST=0
+BASELINE=0
+FLUSH=1
+KEEP_LOGS=0
+SITES=""
+BIN=""
+
 BIN=${BIN:-$ROOT/build/rawveil}
 SITES=${SITES:-$ROOT/tools/check_sites.txt}
 OUTDIR=${OUTDIR:-/tmp/rvbench}
@@ -33,6 +44,7 @@ while [ $# -gt 0 ]; do
         --no-flush) FLUSH=0 ;;
         --save-best) SAVE_BEST=1 ;;
         --dns-doh) DOH=1 ;;
+        -i|--interface) shift; IFACE=${1:-} ;;
         -s|--sites) shift; SITES=${1:-} ;;
         -b|--bin) shift; BIN=${1:-} ;;
         -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
@@ -111,6 +123,7 @@ collect_configs() {
     local f
     for f in "$ROOT"/etc/*.conf "$ROOT"/etc/presets/*.conf \
              "$ROOT"/etc/matrix/*.conf "$ROOT"/etc/variants/*.conf \
+             "$ROOT"/etc/video/*.conf \
              "$ROOT"/etc/best/*.conf; do
         [ -f "$f" ] || continue
         f=${f#"$ROOT"/}
@@ -140,7 +153,8 @@ while IFS= read -r cfg; do
 
     stop_daemon
     "$BIN" on --foreground --config "$cfg" --log-level info \
-        $([ "${DOH:-0}" = 1 ] && printf -- '--dns-doh') >"$log" 2>&1 &
+        $([ "${DOH:-0}" = 1 ] && printf -- '--dns-doh') \
+        $([ -n "${IFACE:-}" ] && printf -- "--interface %s" "$IFACE") >"$log" 2>&1 &
     RV_PID=$!
     started=0
     for _ in $(seq 1 $((START_WAIT * 10))); do

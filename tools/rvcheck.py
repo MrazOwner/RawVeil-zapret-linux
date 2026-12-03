@@ -19,6 +19,7 @@ Site list format (tools/check_sites.txt), one per line:
 Exit code: 0 when every site is OK, 1 otherwise (handy for CI / before-after
 comparisons: ./tools/rvcheck.py > before.txt ... > after.txt; diff).
 """
+import os
 import argparse
 import json
 import socket
@@ -27,6 +28,7 @@ import ssl
 import sys
 import time
 
+BIND_IFACE = ""
 DEFAULT_SITES = "tools/check_sites.txt"
 STATUS_ORDER = ["ok", "dns_fail", "tcp_fail", "tls_fail", "cert_mismatch",
                 "timeout", "error"]
@@ -73,6 +75,12 @@ def check_site(domain, port, timeout):
         sock = None
         try:
             sock = socket.socket(family, socktype, proto)
+            if BIND_IFACE:
+                try:
+                    sock.setsockopt(socket.SOL_SOCKET, 25,
+                                    BIND_IFACE.encode() + b'\0')
+                except OSError:
+                    pass
             sock.settimeout(timeout)
             sock.connect(addr)
         except (socket.timeout, TimeoutError):
@@ -152,6 +160,8 @@ def main(argv):
     parser.add_argument("-d", "--domain", action="append", default=[],
                         help="extra domain to check (repeatable)")
     parser.add_argument("-p", "--port", type=int, default=443)
+    parser.add_argument("-i", "--interface", default="",
+                        help="bind probes to this interface (root)")
     parser.add_argument("-t", "--timeout", type=float, default=3.0)
     parser.add_argument("-j", "--jobs", type=int, default=16,
                         help="parallel checks (default: 16)")
