@@ -997,6 +997,19 @@ static int assign_global(rv_config *cfg, const char *key, const char *value)
         return set_string(cfg->global.default_profile,
                           sizeof(cfg->global.default_profile), value);
     }
+    if (strcmp(key, "mss") == 0) {
+        long v;
+
+        if (parse_long_value(value, 10, 0, 65535, &v) < 0) {
+            return -1;
+        }
+        if (v != 0 && v < 536) {
+            LOG_ERROR("config: mss must be 0 (off) or >= 536");
+            return -1;
+        }
+        cfg->global.mss = (int)v;
+        return 0;
+    }
     LOG_WARN("config: unknown key [global] %s", key);
     return 0;
 }

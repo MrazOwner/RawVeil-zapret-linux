@@ -48,6 +48,9 @@ typedef struct rv_global_config {
     char auto_hostlist_profile[128];
     /* Profile used for hosts that match no [route.*] entry. */
     char default_profile[128];
+    /* Clamp TCP MSS on SYN/SYN-ACK (0 = off).  Fixes PMTU blackholes that
+     * make video stall even when the handshake succeeds. */
+    int mss;
 } rv_global_config;
 
 typedef struct rv_tracking_config {

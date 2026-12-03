@@ -5,6 +5,9 @@
 #include "dataphase.h"
 #include "actions_internal.h"
 
+static const char *resolve_blob_path(rv_engine *engine, const char *value,
+                                     char *buf, size_t bufsz);
+
 /* Loads the auto hostlist into memory once; lookups then avoid file I/O. */
 static void hostlist_cache_open(rv_engine *engine)
 {
@@ -1308,8 +1311,14 @@ int compile_one_profile(rv_engine *engine, const rv_config *cfg,
             }
             legacy = "";
         }
-        load_fake_payload(engine, profile,
-                          blob[0] != '\0' ? blob : legacy);
+        {
+            char resolved[RV_MAX_PATH];
+            const char *want = blob[0] != '\0' ? blob : legacy;
+            const char *path = resolve_blob_path(engine, want, resolved,
+                                                 sizeof(resolved));
+
+            load_fake_payload(engine, profile, path);
+        }
     }
     if (profile->udp_fake_blob[0] != '\0') {
         load_udp_fake(engine, profile);
@@ -1405,6 +1414,40 @@ static int compile_routes(rv_engine *engine, const rv_config *cfg)
         }
     }
     return 0;
+}
+
+/*
+ * Named blobs: "fake_blob = zero4" resolves to etc/blobs/zero4.bin (checked
+ * next to the config and one level up), so configs no longer need absolute
+ * paths or grab-hello by hand.  An explicit path is used as-is.
+ */
+static const char *resolve_blob_path(rv_engine *engine, const char *value,
+                                     char *buf, size_t bufsz)
+{
+    static const char *suffixes[] = { "%s/%s.bin", "%s/../blobs/%s.bin",
+                                      "%s/blobs/%s.bin", "%s/../blobs/%s" };
+    size_t i;
+
+    if (value == NULL || *value == '\0' || strchr(value, '/') != NULL) {
+        return value;
+    }
+    if (engine->base_dir[0] != '\0') {
+        for (i = 0; i < sizeof(suffixes) / sizeof(suffixes[0]); i++) {
+            int n;
+
+            if (i == 0) {
+                n = snprintf(buf, bufsz, "%s/%s.bin", engine->base_dir,
+                             value);
+            } else {
+                n = snprintf(buf, bufsz, suffixes[i], engine->base_dir, value);
+            }
+            if (n > 0 && (size_t)n < bufsz && access(buf, R_OK) == 0) {
+                LOG_DEBUG("blob '%s' -> %s", value, buf);
+                return buf;
+            }
+        }
+    }
+    return value;
 }
 
 int compile_profiles(rv_engine *engine, const rv_config *cfg,

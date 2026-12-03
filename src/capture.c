@@ -467,8 +467,8 @@ static int rs_append(char *buf, size_t bufsz, size_t *off, const char *fmt, ...)
 }
 
 static int build_ruleset(const rv_config *cfg, int queue_num, int intercept_dns,
-                         int byte_cut, char *buf, size_t bufsz, char *err,
-                         size_t errlen)
+                         int byte_cut, int clamp_mss, char *buf, size_t bufsz,
+                         char *err, size_t errlen)
 {
     rv_port_list tcp;
     rv_port_list udp;
@@ -505,6 +505,12 @@ static int build_ruleset(const rv_config *cfg, int queue_num, int intercept_dns,
                   queue_num, queue_num) < 0) {
         goto overflow;
     }
+    if (clamp_mss && cfg->global.mss > 0 &&
+        rs_append(buf, bufsz, &off,
+                  "\t\ttcp flags syn tcp option maxseg size set %d\n",
+                  cfg->global.mss) < 0) {
+        goto overflow;
+    }
     if (tcp.count > 0 &&
         rs_append(buf, bufsz, &off,
                   "\t\ttcp dport { %s } ct original packets < %d %s"
@@ -525,12 +531,49 @@ static int build_ruleset(const rv_config *cfg, int queue_num, int intercept_dns,
                   "\t}\n"
                   "\tchain prerouting {\n"
                   "\t\ttype filter hook prerouting priority mangle; "
-                  "policy accept;\n"
-                  "\t\tiifname != \"lo\" ct reply packets < %d %s"
-                  "counter queue num %d bypass\n"
-                  "\t}\n"
-                  "}\n",
-                  RV_QUEUE_REPLY_PACKETS, reply_clause, queue_num) < 0) {
+                  "policy accept;\n") < 0) {
+        goto overflow;
+    }
+    /*
+     * Reply direction: only queue the responses to flows we actually handle.
+     * A catch-all "first 4 replies of every connection" pulled WebRTC media,
+     * game traffic and other high-port UDP through userspace, which broke
+     * Discord voice (stuck on "connecting to RTC") and added latency for
+     * nothing.  When no port list is configured at all, keep the old catch-all
+     * so "proto = any" configs still see their replies.
+     */
+    if (clamp_mss && cfg->global.mss > 0 &&
+        rs_append(buf, bufsz, &off,
+                  "\t\ttcp flags syn tcp option maxseg size set %d\n",
+                  cfg->global.mss) < 0) {
+        goto overflow;
+    }
+    if (tcp.count == 0 && udp.count == 0) {
+        if (rs_append(buf, bufsz, &off,
+                      "\t\tiifname != \"lo\" ct reply packets < %d %s"
+                      "counter queue num %d bypass\n",
+                      RV_QUEUE_REPLY_PACKETS, reply_clause, queue_num) < 0) {
+            goto overflow;
+        }
+    } else {
+        if (tcp.count > 0 &&
+            rs_append(buf, bufsz, &off,
+                      "\t\tiifname != \"lo\" tcp sport { %s } ct reply "
+                      "packets < %d %scounter queue num %d bypass\n",
+                      tcp.text, RV_QUEUE_REPLY_PACKETS, reply_clause,
+                      queue_num) < 0) {
+            goto overflow;
+        }
+        if (udp.count > 0 &&
+            rs_append(buf, bufsz, &off,
+                      "\t\tiifname != \"lo\" udp sport { %s } ct reply "
+                      "packets < %d %scounter queue num %d bypass\n",
+                      udp.text, RV_QUEUE_REPLY_PACKETS, reply_clause,
+                      queue_num) < 0) {
+            goto overflow;
+        }
+    }
+    if (rs_append(buf, bufsz, &off, "\t}\n}\n") < 0) {
         goto overflow;
     }
     return 0;
@@ -930,7 +973,8 @@ rv_capture *rv_capture_open(const rv_config *cfg, const char *ifname,
 
         first_err[0] = '\0';
         if (build_ruleset(cfg, cap->queue_num, cap->intercept_dns, 1,
-                          script, sizeof(script), err, errlen) < 0) {
+                          cfg->global.mss > 0, script,
+                          sizeof(script), err, errlen) < 0) {
             free(cap);
             return NULL;
         }
@@ -942,7 +986,7 @@ rv_capture *rv_capture_open(const rv_config *cfg, const char *ifname,
              * previous behaviour instead of refusing to start.
              */
             (void)snprintf(first_err, sizeof(first_err), "%s", err);
-            if (build_ruleset(cfg, cap->queue_num, cap->intercept_dns, 0,
+            if (build_ruleset(cfg, cap->queue_num, cap->intercept_dns, 0, 0,
                               script, sizeof(script), err, errlen) < 0) {
                 free(cap);
                 return NULL;

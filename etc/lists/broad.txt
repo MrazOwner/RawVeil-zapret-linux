@@ -1,0 +1,126 @@
+# Broad host list: sites worth bypassing.
+# One pattern per line, wildcards allowed, '#' starts a comment.
+# Used as: lists = ../lists/broad.txt
+
+# --- chess -----------------------------------------------------------------
+chess.com
+*.chess.com
+lichess.org
+*.lichess.org
+chess24.com
+*.chess24.com
+chessbase.com
+*.chessbase.com
+
+# --- video / google --------------------------------------------------------
+youtube.com
+*.youtube.com
+youtu.be
+*.youtu.be
+googlevideo.com
+*.googlevideo.com
+ytimg.com
+*.ytimg.com
+ggpht.com
+*.ggpht.com
+googleapis.com
+*.googleapis.com
+gvt1.com
+*.gvt1.com
+
+# --- chat / voice ----------------------------------------------------------
+discord.com
+*.discord.com
+discord.gg
+*.discord.gg
+discordapp.com
+*.discordapp.com
+discordapp.net
+*.discordapp.net
+telegram.org
+*.telegram.org
+web.telegram.org
+signal.org
+*.signal.org
+matrix.org
+*.matrix.org
+zoom.us
+*.zoom.us
+
+# --- social ----------------------------------------------------------------
+x.com
+*.x.com
+twitter.com
+*.twitter.com
+instagram.com
+*.instagram.com
+reddit.com
+*.reddit.com
+redd.it
+*.redd.it
+twitch.tv
+*.twitch.tv
+vk.com
+*.vk.com
+
+# --- media / music ---------------------------------------------------------
+soundcloud.com
+*.soundcloud.com
+sndcdn.com
+*.sndcdn.com
+spotify.com
+*.spotify.com
+scdn.co
+*.scdn.co
+netflix.com
+*.netflix.com
+nflxvideo.net
+*.nflxvideo.net
+
+# --- dev / work ------------------------------------------------------------
+github.com
+*.github.com
+githubusercontent.com
+*.githubusercontent.com
+gitlab.com
+*.gitlab.com
+stackoverflow.com
+*.stackoverflow.com
+wikipedia.org
+*.wikipedia.org
+cloudflare.com
+*.cloudflare.com
+npmjs.org
+*.npmjs.org
+npmjs.com
+*.npmjs.com
+pypi.org
+*.pypi.org
+docker.com
+*.docker.com
+huggingface.co
+*.huggingface.co
+
+# --- ai services -----------------------------------------------------------
+openai.com
+*.openai.com
+chatgpt.com
+*.chatgpt.com
+anthropic.com
+*.anthropic.com
+claude.ai
+*.claude.ai
+
+# --- games ----------------------------------------------------------------
+steampowered.com
+*.steampowered.com
+steamcommunity.com
+*.steamcommunity.com
+epicgames.com
+*.epicgames.com
+roblox.com
+*.roblox.com
+mojang.com
+*.mojang.com
+minecraft.net
+*.minecraft.net
