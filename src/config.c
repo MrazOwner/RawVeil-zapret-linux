@@ -485,6 +485,12 @@ void rv_config_defaults(rv_config *cfg)
     rv_strlcpy(cfg->global.auto_hostlist_file,
                sizeof(cfg->global.auto_hostlist_file), "auto_hostlist.txt");
     cfg->global.auto_hostlist_ttl = 604800;
+    rv_strlcpy(cfg->global.dns_provider, sizeof(cfg->global.dns_provider),
+               "none");
+    rv_strlcpy(cfg->global.dns_enforce, sizeof(cfg->global.dns_enforce),
+               "off");
+    cfg->global.dns_external_addr[0] = '\0';
+    cfg->global.dns_exclude_local = 1;
     cfg->global.auto_hostlist_profile[0] = '\0';
     cfg->global.auto_ttl = 1;
     rv_strlcpy(cfg->global.auto_ttl_targets,
@@ -900,6 +906,33 @@ static int assign_global(rv_config *cfg, const char *key, const char *value)
     if (strcmp(key, "auto_hostlist_profile") == 0) {
         return set_string(cfg->global.auto_hostlist_profile,
                           sizeof(cfg->global.auto_hostlist_profile), value);
+    }
+    if (strcmp(key, "dns_provider") == 0) {
+        if (strcmp(value, "none") != 0 && strcmp(value, "builtin") != 0 &&
+            strcmp(value, "external") != 0) {
+            LOG_WARN("[global] dns_provider must be none|builtin|external "
+                     "(got '%s')", value);
+            return -1;
+        }
+        return set_string(cfg->global.dns_provider,
+                          sizeof(cfg->global.dns_provider), value);
+    }
+    if (strcmp(key, "dns_enforce") == 0) {
+        if (strcmp(value, "off") != 0 && strcmp(value, "while_bypass") != 0 &&
+            strcmp(value, "always") != 0) {
+            LOG_WARN("[global] dns_enforce must be off|while_bypass|always "
+                     "(got '%s')", value);
+            return -1;
+        }
+        return set_string(cfg->global.dns_enforce,
+                          sizeof(cfg->global.dns_enforce), value);
+    }
+    if (strcmp(key, "dns_external_addr") == 0) {
+        return set_string(cfg->global.dns_external_addr,
+                          sizeof(cfg->global.dns_external_addr), value);
+    }
+    if (strcmp(key, "dns_exclude_local") == 0) {
+        return parse_bool_setting(key, value, &cfg->global.dns_exclude_local);
     }
     if (strcmp(key, "auto_hostlist") == 0) {
         return parse_bool_setting(key, value, &cfg->global.auto_hostlist);
