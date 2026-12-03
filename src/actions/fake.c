@@ -738,6 +738,9 @@ int send_one_tcp_fake(rv_engine *engine,
             (void)rv_tcp_shift_timestamp(buf, len, pkt,
                                          (int32_t)profile->fake_ts_offset);
         }
+        if (profile->ip_id_zero) {
+            (void)rv_ip_set_id(buf, len, 0);
+        }
         if (profile->fake_bad_checksum) {
             /* Keep the IP checksum valid, but break the TCP checksum: the
              * server discards this packet, while DPI commonly still parses

@@ -966,6 +966,34 @@ int compile_one_profile(rv_engine *engine, const rv_config *cfg,
                   "(tls|http|random|zero)", src->name, value);
         return -1;
     }
+    {
+        const char *ipid = profile_str(cfg, src->name, "ip_id", "off");
+
+        if (strcasecmp(ipid, "zero") == 0) {
+            profile->ip_id_zero = 1;
+        } else if (*ipid != '\0' && strcasecmp(ipid, "off") != 0) {
+            LOG_ERROR("profile '%s': ip_id must be 'off' or 'zero'",
+                      src->name);
+            return -1;
+        }
+    }
+    {
+        int pad_min = 0;
+        int pad_max = 0;
+
+        if (profile_int_strict(cfg, src->name, "udp_pad_min", 0, 10, 0, 65535,
+                               &pad_min) < 0 ||
+            profile_int_strict(cfg, src->name, "udp_pad_max", 0, 10, 0, 65535,
+                               &pad_max) < 0) {
+            return -1;
+        }
+        if (pad_max > 0 && pad_max < pad_min) {
+            LOG_ERROR("profile '%s': udp_pad_max < udp_pad_min", src->name);
+            return -1;
+        }
+        profile->udp_pad_min = (unsigned)pad_min;
+        profile->udp_pad_max = (unsigned)pad_max;
+    }
     if (profile_int_strict(cfg, src->name, "fake_ts_offset", 0, 10,
                            INT_MIN, INT_MAX, &profile->fake_ts_offset) < 0 ||
         profile_int_strict(cfg, src->name, "fake_len", 0, 10,

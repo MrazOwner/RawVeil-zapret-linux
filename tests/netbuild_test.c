@@ -291,6 +291,37 @@ int main(void)
         failures++;
     }
 
+    {
+        uint8_t ipf[40];
+        uint16_t stored;
+        uint16_t calc;
+
+        memset(ipf, 0, sizeof(ipf));
+        ipf[0] = 0x45; /* IPv4, IHL 5 */
+        ipf[4] = 0x12;
+        ipf[5] = 0x34;
+        if (rv_ip_set_id(ipf, sizeof(ipf), 0) != 0) {
+            printf("FAIL: ip_id not applied\n");
+            failures++;
+        }
+        if (ipf[4] != 0 || ipf[5] != 0) {
+            printf("FAIL: ip_id is not zero\n");
+            failures++;
+        }
+        stored = (uint16_t)((ipf[10] << 8) | ipf[11]);
+        ipf[10] = 0;
+        ipf[11] = 0;
+        calc = rv_ip_checksum(ipf, 20);
+        if (stored != calc) {
+            printf("FAIL: ip checksum not recomputed\n");
+            failures++;
+        }
+        if (rv_ip_set_id(ipf, 10, 0) != -1) {
+            printf("FAIL: short frame accepted\n");
+            failures++;
+        }
+    }
+
     if (failures != 0) {
         printf("%d netbuild test(s) failed\n", failures);
         return 1;

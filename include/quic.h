@@ -103,4 +103,13 @@ int rv_quic_initial_encode_crypto(const uint8_t *dcid, size_t dcid_len,
                                   size_t crypto_len, uint8_t *out,
                                   size_t out_size, size_t *out_len);
 
+/*
+ * Pad a UDP payload with zero bytes into [pad_min, pad_max] (zapret's
+ * "udplen").  Applied to *fake* datagrams only: a real QUIC packet would be
+ * corrupted, a fake one only needs to look longer to the DPI.
+ * Returns the new length; *seed advances the pseudo-random choice.
+ */
+size_t rv_quic_pad_datagram(uint8_t *buf, size_t len, size_t cap,
+                            unsigned pad_min, unsigned pad_max, uint32_t *seed);
+
 #endif /* RV_QUIC_H */

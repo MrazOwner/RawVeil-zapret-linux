@@ -43,6 +43,23 @@ uint16_t rv_ip_checksum(const uint8_t *data, size_t len)
     return fold_checksum(sum_bytes(data, len, 0));
 }
 
+int rv_ip_set_id(uint8_t *frame, size_t frame_len, uint16_t id)
+{
+    size_t hlen;
+
+    if (frame == NULL || frame_len < 20 || (frame[0] >> 4) != 4) {
+        return -1;
+    }
+    hlen = (size_t)(frame[0] & 0x0f) * 4u;
+    if (hlen < 20 || frame_len < hlen) {
+        return -1;
+    }
+    write_be16(frame + 4, id);
+    write_be16(frame + 10, 0);
+    write_be16(frame + 10, rv_ip_checksum(frame, hlen));
+    return 0;
+}
+
 static uint32_t pseudo_sum(const rv_packet *pkt, size_t l4_len)
 {
     uint32_t sum = 0;

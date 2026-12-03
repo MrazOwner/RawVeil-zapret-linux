@@ -757,3 +757,27 @@ size_t rv_quic_build_vn_no_support(const uint8_t *dcid, size_t dcid_len,
     n += scid_len;
     return n;
 }
+
+size_t rv_quic_pad_datagram(uint8_t *buf, size_t len, size_t cap,
+                            unsigned pad_min, unsigned pad_max, uint32_t *seed)
+{
+    size_t target;
+    unsigned span;
+
+    if (buf == NULL || pad_max == 0 || pad_min > pad_max || len >= pad_max) {
+        return len;
+    }
+    span = pad_max - pad_min + 1u;
+    *seed = (*seed) * 1103515245u + 12345u;
+    target = (size_t)pad_min + (size_t)((*seed >> 16) % span);
+    if (target < len) {
+        target = len;
+    }
+    if (target > cap) {
+        target = cap;
+    }
+    if (target > len) {
+        memset(buf + len, 0, target - len);
+    }
+    return target;
+}

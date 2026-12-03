@@ -57,6 +57,14 @@ int rv_tcp_set_urgent(uint8_t *frame, size_t frame_len,
 int rv_tcp_shift_timestamp(uint8_t *frame, size_t frame_len,
                            const rv_packet *pkt, int32_t delta_ms);
 
+/*
+ * Set the IPv4 header id and recompute the IP checksum.  zapret's
+ * "ip_id=zero" makes the fake packet look unlike a normal stack packet while
+ * staying valid enough for the DPI to parse.  Works on frames that start at
+ * the IP header; returns -1 for non-IPv4 or a short frame.
+ */
+int rv_ip_set_id(uint8_t *frame, size_t frame_len, uint16_t id);
+
 /* Exposed for tests. */
 uint16_t rv_ip_checksum(const uint8_t *data, size_t len);
 

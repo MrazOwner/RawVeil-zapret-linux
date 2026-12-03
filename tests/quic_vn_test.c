@@ -65,6 +65,25 @@ int main(void)
     check(rv_quic_build_vn_no_support(scid, 4, dcid, 8, packet, 10) == 0,
           "vn-none: small buffer is rejected");
 
+    {
+        uint8_t pad[1500];
+        uint32_t seed = 1;
+        size_t plen;
+
+        memset(pad, 0xAA, sizeof(pad));
+        plen = rv_quic_pad_datagram(pad, 100, sizeof(pad), 1200, 1300, &seed);
+        check(plen >= 1200 && plen <= 1300, "udplen: padded into range");
+        check(pad[plen - 1] == 0, "udplen: zero padding");
+        check(rv_quic_pad_datagram(pad, 1400, sizeof(pad), 1200, 1300,
+                                   &seed) == 1400,
+              "udplen: large datagram untouched");
+        check(rv_quic_pad_datagram(pad, 100, sizeof(pad), 0, 0, &seed) == 100,
+              "udplen: off keeps length");
+        check(rv_quic_pad_datagram(pad, 100, 150, 1200, 1300, &seed) == 150,
+              "udplen: capped by buffer");
+    }
+
+
     printf("%s (%d failure(s))\n", failures == 0 ? "PASS" : "FAIL", failures);
     return failures == 0 ? 0 : 1;
 }

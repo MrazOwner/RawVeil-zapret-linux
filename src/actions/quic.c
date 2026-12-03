@@ -99,6 +99,13 @@ int send_quic_fake_initial(rv_engine *engine,
                           ? profile->fake_quic_repeats : 1;
         int i;
 
+        if (profile->udp_pad_max > 0) {
+            /* zapret's udplen: make the fake datagram look longer to DPI. */
+            out_len = rv_quic_pad_datagram(out, out_len, sizeof(out),
+                                           profile->udp_pad_min,
+                                           profile->udp_pad_max,
+                                           &engine->pad_seed);
+        }
         for (i = 0; i < repeats; i++) {
             if (tx_add_udp(engine, frame, frame_len, pkt, out, out_len,
                            ttl) < 0) {

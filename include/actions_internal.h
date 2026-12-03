@@ -172,6 +172,9 @@ typedef struct rv_compiled_profile {
     rv_fake_payload_kind fake_payload_kind;
     int fake_flags;            /* 0 = reuse the captured TCP flags       */
     int fake_ts_offset;        /* TCP timestamp delta in ms (usually <0) */
+    int ip_id_zero;            /* set IPv4 id = 0 on fakes (zapret ip_id=zero) */
+    unsigned udp_pad_min;      /* pad fake UDP datagrams up to this size  */
+    unsigned udp_pad_max;      /* ... and at most this size (0 = off)     */
     int fake_sni_rotate;
     int fake_len;
     int ttl_min;
@@ -255,6 +258,7 @@ struct rv_engine {
     size_t tx_count;
     uint16_t tx_window;
     unsigned tx_jitter_us;
+    uint32_t pad_seed;         /* rng state for rv_quic_pad_datagram      */
 
     rv_engine_stats stats;
 };

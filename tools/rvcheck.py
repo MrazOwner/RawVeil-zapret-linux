@@ -70,8 +70,7 @@ def check_site(domain, port, timeout):
     except socket.gaierror as exc:
         return {"status": "dns_fail", "ms": elapsed(), "detail": str(exc)}
 
-    last_error = "no address"
-    tcp_timed_out = False
+    last = {"status": "tcp_fail", "detail": "no address"}
     for family, socktype, proto, _canon, addr in infos:
         sock = None
         try:
@@ -79,19 +78,18 @@ def check_site(domain, port, timeout):
             if BIND_IFACE:
                 try:
                     sock.setsockopt(socket.SOL_SOCKET, 25,
-                                    BIND_IFACE.encode() + b'\0')
+                                    BIND_IFACE.encode() + b"\0")
                 except OSError:
                     pass
             sock.settimeout(timeout)
             sock.connect(addr)
         except (socket.timeout, TimeoutError):
-            last_error = "tcp timeout"
-            tcp_timed_out = True
+            last = {"status": "tcp_timeout", "detail": str(addr[0])}
             if sock:
                 sock.close()
             continue
         except OSError as exc:
-            last_error = "tcp: %s" % exc
+            last = {"status": "tcp_fail", "detail": "%s (%s)" % (exc, addr[0])}
             if sock:
                 sock.close()
             continue
@@ -102,17 +100,24 @@ def check_site(domain, port, timeout):
                 tls.getpeercert()
             return {"status": "ok", "ms": elapsed(), "detail": addr[0]}
         except ssl.SSLCertVerificationError as exc:
-            return {"status": "cert_mismatch", "ms": elapsed(),
+            last = {"status": "cert_mismatch",
                     "detail": "%s (%s)" % (exc.verify_message, addr[0])}
         except socket.timeout:
-            return {"status": "tls_timeout", "ms": elapsed(),
-                    "detail": "tls handshake (%s)" % addr[0]}
+            last = {"status": "tls_timeout",
+                    "detail": "tls handshake (%s)" % (addr[0],)}
         except (ssl.SSLError, OSError) as exc:
-            return {"status": "tls_fail", "ms": elapsed(),
+            last = {"status": "tls_fail",
                     "detail": "%s (%s)" % (exc, addr[0])}
+        try:
+            sock.close()
+        except OSError:
+            pass
+        # Dual-stack: a broken IPv6 path must not mask a working IPv4 one.
+        continue
 
-    status = "tcp_timeout" if tcp_timed_out else "tcp_fail"
-    return {"status": status, "ms": elapsed(), "detail": last_error}
+    out = dict(last)
+    out["ms"] = elapsed()
+    return out
 
 
 def run_checks(sites, port, timeout, repeat, jobs):
