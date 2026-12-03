@@ -127,7 +127,9 @@ run_check() {
 collect_configs() {
     local f
     for f in "$ROOT"/etc/*.conf "$ROOT"/etc/presets/*.conf \
-             "$ROOT"/etc/matrix/*.conf "$ROOT"/etc/variants/*.conf \
+             "$ROOT"/etc/matrix/*.conf "$ROOT"/etc/matrix-ws/*.conf \
+             "$ROOT"/etc/matrix-deep/*.conf \
+             "$ROOT"/etc/variants/*.conf \
              "$ROOT"/etc/video/*.conf \
              "$ROOT"/etc/best/*.conf; do
         [ -f "$f" ] || continue

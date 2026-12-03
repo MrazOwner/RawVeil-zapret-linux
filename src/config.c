@@ -550,6 +550,10 @@ void rv_config_free(rv_config *cfg)
     cfg->profiles = NULL;
     cfg->profile_count = 0;
     cfg->profile_cap = 0;
+    free(cfg->routes);
+    cfg->routes = NULL;
+    cfg->route_count = 0;
+    cfg->route_cap = 0;
 }
 
 static int set_string(char *dst, size_t dstsz, const char *value)
@@ -638,6 +642,42 @@ static rv_profile *config_profile_create(rv_config *cfg, const char *name)
                sizeof(cfg->profiles[cfg->profile_count].name), name);
     cfg->profile_count++;
     return &cfg->profiles[cfg->profile_count - 1];
+}
+
+static rv_route *config_route_create(rv_config *cfg, const char *name)
+{
+    rv_route *route;
+
+    if (cfg == NULL || name == NULL || *name == '\0' ||
+        strlen(name) >= 64 || cfg->route_count >= RV_MAX_ROUTES) {
+        return NULL;
+    }
+    if (cfg->route_count == cfg->route_cap) {
+        size_t cap = cfg->route_cap == 0 ? 8 : cfg->route_cap * 2;
+        rv_route *grown = realloc(cfg->routes, cap * sizeof(*grown));
+
+        if (grown == NULL) {
+            return NULL;
+        }
+        cfg->routes = grown;
+        cfg->route_cap = cap;
+    }
+    route = &cfg->routes[cfg->route_count++];
+    memset(route, 0, sizeof(*route));
+    rv_strlcpy(route->name, sizeof(route->name), name);
+    return route;
+}
+
+static int route_kv_set(rv_route *route, const char *key, const char *value)
+{
+    if (strcmp(key, "sni") == 0) {
+        return set_string(route->sni, sizeof(route->sni), value);
+    }
+    if (strcmp(key, "profile") == 0) {
+        return set_string(route->profile, sizeof(route->profile), value);
+    }
+    LOG_WARN("config: unknown key [route.%s] %s", route->name, key);
+    return 0;
 }
 
 static int profile_kv_set(rv_profile *prof, const char *key, const char *value)
@@ -749,6 +789,7 @@ typedef enum config_section {
     SEC_DNS,
     SEC_SECURITY,
     SEC_PROFILE,
+    SEC_ROUTE,
     SEC_UNKNOWN
 } config_section;
 
@@ -952,6 +993,10 @@ static int assign_global(rv_config *cfg, const char *key, const char *value)
         return set_string(cfg->global.stats_file,
                           sizeof(cfg->global.stats_file), value);
     }
+    if (strcmp(key, "default_profile") == 0) {
+        return set_string(cfg->global.default_profile,
+                          sizeof(cfg->global.default_profile), value);
+    }
     LOG_WARN("config: unknown key [global] %s", key);
     return 0;
 }
@@ -1060,6 +1105,57 @@ static int apply_setting(rv_config *cfg, config_section sec,
     }
 }
 
+static int validate_routes(rv_config *cfg)
+{
+    size_t i;
+
+    for (i = 0; i < cfg->route_count; i++) {
+        rv_route *route = &cfg->routes[i];
+
+        if (route->sni[0] == '\0') {
+            LOG_ERROR("config: [route.%s] has no sni=", route->name);
+            return -1;
+        }
+        if (route->profile[0] == '\0') {
+            LOG_ERROR("config: [route.%s] has no profile=", route->name);
+            return -1;
+        }
+        if (config_profile_find(cfg, route->profile) == NULL) {
+            LOG_ERROR("config: [route.%s] points to unknown profile '%s'",
+                      route->name, route->profile);
+            return -1;
+        }
+    }
+    /* The same SNI in two routes would make the winner depend on file order. */
+    for (i = 0; i < cfg->route_count; i++) {
+        char list_a[RV_MAX_STR];
+        char *tok_a;
+        size_t j;
+
+        rv_strlcpy(list_a, sizeof(list_a), cfg->routes[i].sni);
+        for (tok_a = strtok(list_a, ", 	"); tok_a != NULL;
+             tok_a = strtok(NULL, ", 	")) {
+            for (j = i + 1; j < cfg->route_count; j++) {
+                char list_b[RV_MAX_STR];
+                char *tok_b;
+
+                rv_strlcpy(list_b, sizeof(list_b), cfg->routes[j].sni);
+                for (tok_b = strtok(list_b, ", 	"); tok_b != NULL;
+                     tok_b = strtok(NULL, ", 	")) {
+                    if (strcasecmp(tok_a, tok_b) == 0) {
+                        LOG_ERROR("config: sni '%s' is routed twice "
+                                  "([route.%s] and [route.%s])",
+                                  tok_a, cfg->routes[i].name,
+                                  cfg->routes[j].name);
+                        return -1;
+                    }
+                }
+            }
+        }
+    }
+    return 0;
+}
+
 int rv_config_load(rv_config *cfg, const char *path, int required)
 {
     FILE *fp;
@@ -1069,6 +1165,7 @@ int rv_config_load(rv_config *cfg, const char *path, int required)
     unsigned long lineno = 0;
     config_section sec = SEC_NONE;
     rv_profile *cur_profile = NULL;
+    rv_route *cur_route = NULL;
     int ret = 0;
 
     if (cfg == NULL || path == NULL || *path == '\0') {
@@ -1124,6 +1221,7 @@ int rv_config_load(rv_config *cfg, const char *path, int required)
             *end = '\0';
             name = rv_trim(p + 1);
             cur_profile = NULL;
+            cur_route = NULL;
 
             if (strcmp(name, "global") == 0) {
                 sec = SEC_GLOBAL;
@@ -1135,6 +1233,15 @@ int rv_config_load(rv_config *cfg, const char *path, int required)
                 sec = SEC_DNS;
             } else if (strcmp(name, "security") == 0) {
                 sec = SEC_SECURITY;
+            } else if (strncmp(name, "route.", 6) == 0) {
+                cur_route = config_route_create(cfg, name + 6);
+                if (cur_route == NULL) {
+                    LOG_ERROR("%s:%lu: too many [route.*] sections", path,
+                              lineno);
+                    ret = -1;
+                    break;
+                }
+                sec = SEC_ROUTE;
             } else if (strncmp(name, "profile.", 8) == 0) {
                 const char *pname = name + 8;
                 if (!valid_profile_name(pname)) {
@@ -1189,6 +1296,15 @@ int rv_config_load(rv_config *cfg, const char *path, int required)
         if (sec == SEC_UNKNOWN) {
             continue;
         }
+        if (sec == SEC_ROUTE) {
+            if (cur_route == NULL || route_kv_set(cur_route, key, value) < 0) {
+                LOG_ERROR("%s:%lu: invalid [route] key '%s'", path, lineno,
+                          key);
+                ret = -1;
+                break;
+            }
+            continue;
+        }
         if (sec == SEC_PROFILE) {
             if (cur_profile == NULL ||
                 profile_kv_set(cur_profile, key, value) < 0) {
@@ -1221,6 +1337,9 @@ int rv_config_load(rv_config *cfg, const char *path, int required)
         ret = -1;
     }
     if (ret == 0 && rv_config_expand_args(cfg, path) < 0) {
+        ret = -1;
+    }
+    if (ret == 0 && validate_routes(cfg) < 0) {
         ret = -1;
     }
 

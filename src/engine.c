@@ -1362,6 +1362,51 @@ int compile_one_profile(rv_engine *engine, const rv_config *cfg,
     return 1;
 }
 
+static int compile_routes(rv_engine *engine, const rv_config *cfg)
+{
+    size_t i;
+
+    free(engine->routes);
+    engine->routes = NULL;
+    engine->route_count = 0;
+    engine->default_route_profile = NULL;
+
+    if (cfg->route_count > 0) {
+        engine->routes = calloc(cfg->route_count, sizeof(*engine->routes));
+        if (engine->routes == NULL) {
+            return -1;
+        }
+        for (i = 0; i < cfg->route_count; i++) {
+            const rv_route *src = &cfg->routes[i];
+            rv_compiled_profile *profile =
+                find_profile_by_name(engine, src->profile);
+
+            if (profile == NULL) {
+                LOG_WARN("route '%s': unknown profile '%s', ignored",
+                         src->name, src->profile);
+                continue;
+            }
+            rv_strlcpy(engine->routes[engine->route_count].sni,
+                       sizeof(engine->routes[engine->route_count].sni),
+                       src->sni);
+            engine->routes[engine->route_count].profile = profile;
+            engine->route_count++;
+            LOG_INFO("route: %s -> %s", src->sni, src->profile);
+        }
+    }
+    if (cfg->global.default_profile[0] != '\0') {
+        engine->default_route_profile =
+            find_profile_by_name(engine, cfg->global.default_profile);
+        if (engine->default_route_profile == NULL) {
+            LOG_WARN("default_profile '%s' does not exist; ignored",
+                     cfg->global.default_profile);
+        } else {
+            LOG_INFO("route: default -> %s", cfg->global.default_profile);
+        }
+    }
+    return 0;
+}
+
 int compile_profiles(rv_engine *engine, const rv_config *cfg,
                             rv_compiled_profile **out, size_t *out_count)
 {
@@ -1458,6 +1503,11 @@ rv_engine *engine_create_common(const rv_config *cfg,
     }
     engine->profiles = profiles;
     engine->profile_count = profile_count;
+    if (compile_routes(engine, cfg) < 0) {
+        (void)snprintf(err, errlen, "cannot build [route] table");
+        rv_engine_destroy(engine);
+        return NULL;
+    }
     (void)sni_cache_load(engine);
 
     if (open_sender) {
@@ -1521,6 +1571,7 @@ int rv_engine_reload(rv_engine *engine, const rv_config *cfg,
     }
 
     free_profile_payloads(engine->profiles, engine->profile_count);
+    free(engine->routes);
     free(engine->profiles);
     engine->profiles = profiles;
     engine->profile_count = profile_count;
@@ -1925,6 +1976,27 @@ rv_compiled_profile *find_profile(rv_engine *engine,
             LOG_DEBUG("auto hostlist: sni=%s -> profile=%s", sni,
                       learned->name);
             return learned;
+        }
+    }
+
+    /*
+     * Static [route.*] rules win over everything: if the user wrote
+     * "sni = X -> profile Y", no scoring or learned entry may override it.
+     */
+    if (sni != NULL && *sni != '\0') {
+        size_t r;
+
+        for (r = 0; r < engine->route_count; r++) {
+            if (sni_list_matches(engine->routes[r].sni, sni) &&
+                profile_matches(engine->routes[r].profile, pkt, l7, sni)) {
+                LOG_DEBUG("route: sni=%s -> profile=%s", sni,
+                          engine->routes[r].profile->name);
+                return engine->routes[r].profile;
+            }
+        }
+        if (engine->default_route_profile != NULL &&
+            profile_matches(engine->default_route_profile, pkt, l7, sni)) {
+            return engine->default_route_profile;
         }
     }
 
@@ -2726,11 +2798,36 @@ int apply_udp_strategy(rv_engine *engine, rv_compiled_profile *profile,
 
     if (target && profile->strategy == RV_STRATEGY_QUIC_BLOCK) {
         char dst[INET6_ADDRSTRLEN];
+        rv_quic_info qinfo;
 
+        memset(&qinfo, 0, sizeof(qinfo));
         format_ip(pkt->family, pkt->dst, dst, sizeof(dst));
+        /*
+         * Never swallow the datagram silently.  A dropped Initial makes the
+         * browser sit out its whole QUIC handshake timeout (seconds) before it
+         * falls back to TCP - the classic "the video starts after 10 seconds"
+         * symptom.  Answering with a version negotiation packet that offers no
+         * versions tells the client to abandon QUIC immediately (RFC 9000 6.2)
+         * and use TCP, where the desync actually applies.
+         */
+        if (rv_quic_parse(payload, pkt->payload_len, &qinfo) == 1 &&
+            qinfo.is_initial && qinfo.dcid_len > 0 && qinfo.scid_len > 0) {
+            uint8_t vn[64];
+            size_t vn_len = rv_quic_build_vn_no_support(
+                qinfo.scid, qinfo.scid_len, qinfo.dcid, qinfo.dcid_len,
+                vn, sizeof(vn));
+
+            if (vn_len > 0 &&
+                tx_add_udp(engine, frame, frame_len, pkt, vn, vn_len,
+                           effective_fake_ttl(engine, profile)) == 0) {
+                LOG_DEBUG("profile '%s': told %s:%u that QUIC is unsupported "
+                          "(VN without versions, %zu bytes)",
+                          profile->name, dst, (unsigned)pkt->dport, vn_len);
+            }
+        }
         engine->stats.dropped_packets++;
         LOG_INFO("strategy quic_block profile=%s dst=%s:%u l7=0x%x "
-                 "(forcing TCP fallback)", profile->name, dst,
+                 "(TCP fallback signalled)", profile->name, dst,
                  (unsigned)pkt->dport, detected);
         return 1;
     }

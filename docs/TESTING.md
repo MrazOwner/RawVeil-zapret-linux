@@ -95,3 +95,27 @@ sudo ./build/rawveil on --config etc/presets/best.conf --dns-doh --foreground
   запросов. Именно регрессия здесь (новый `curl_easy_init()` на каждый запрос,
   то есть полный TCP+TLS-хендшейк на каждый резолв) превращала систему в
   «долгий резольвер».
+
+## 8. Диагностика: «раньше работало, теперь почти нет»
+
+Почти всегда это остатки состояния от убитого демона — осиротевшая таблица
+`inet rawveil` (трафик уходит в очередь, которую никто не читает) или
+`inet rawveil_dns` (порт 53 перенаправлен в мёртвый прокси).
+
+```sh
+sudo ./tools/rvdoctor.sh          # только читает, печатает готовые команды
+```
+
+## 9. Стабильность: systemd с автоперезапуском
+
+```sh
+sudo ./tools/rvservice.sh install -c etc/presets/best-video-clean.conf
+sudo ./tools/rvservice.sh status
+sudo ./tools/rvservice.sh uninstall
+```
+
+Юнит снимает nft-таблицы перед стартом и после остановки (`ExecStartPre` /
+`ExecStopPost`), держит `Restart=on-failure` и `StartLimitIntervalSec=0`, так
+что падение демона больше не оставляет систему без обхода и без чистого
+состояния.
+

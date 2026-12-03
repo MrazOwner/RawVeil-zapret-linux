@@ -46,6 +46,8 @@ typedef struct rv_global_config {
     int auto_hostlist_ttl;
     /* Profile applied to learned domains ("auto hostlist" sink). */
     char auto_hostlist_profile[128];
+    /* Profile used for hosts that match no [route.*] entry. */
+    char default_profile[128];
 } rv_global_config;
 
 typedef struct rv_tracking_config {
@@ -78,6 +80,12 @@ typedef struct rv_security_config {
     char required_caps[RV_MAX_STR];
 } rv_security_config;
 
+typedef struct rv_route {
+    char name[64];                 /* [route.NAME] */
+    char sni[RV_MAX_STR];          /* comma/space separated suffixes */
+    char profile[128];             /* target profile name */
+} rv_route;
+
 typedef struct rv_config {
     rv_global_config global;
     rv_tracking_config tracking;
@@ -86,6 +94,9 @@ typedef struct rv_config {
     rv_profile *profiles;
     size_t profile_count;
     size_t profile_cap;
+    rv_route *routes;
+    size_t route_count;
+    size_t route_cap;
 } rv_config;
 
 void rv_config_defaults(rv_config *cfg);

@@ -92,6 +92,11 @@ $(BUILD)/dns_cache_test: tests/dns_cache_test.c src/dns.c src/config.c \
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/dns_cache_test.c \
 	      src/dns.c src/config.c src/log.c $(LDLIBS)
 
+$(BUILD)/route_test: tests/route_test.c src/config.c src/log.c \
+                    include/config.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/route_test.c \
+	      src/config.c src/log.c $(LDLIBS)
+
 $(BUILD)/doh_proxy_test: tests/doh_proxy_test.c src/dns.c src/config.c \
                          src/log.c include/dns.h include/config.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/doh_proxy_test.c \
@@ -203,7 +208,7 @@ $(BUILD)/hostlist_test: tests/hostlist_test.c src/hostlist.c \
 
 TEST_BINS := $(BUILD)/tls_test $(BUILD)/quic_test \
              $(BUILD)/dns_test $(BUILD)/dns_cache_test \
-             $(BUILD)/doh_proxy_test \
+             $(BUILD)/doh_proxy_test $(BUILD)/route_test \
              $(BUILD)/netbuild_test $(BUILD)/sender_test \
              $(BUILD)/tracker_test $(BUILD)/netlink_test \
              $(BUILD)/engine_test $(BUILD)/auto_rx_test \
@@ -222,6 +227,7 @@ test: $(TEST_BINS) $(TARGET)
 	./$(BUILD)/dns_test
 	./$(BUILD)/dns_cache_test
 	./$(BUILD)/doh_proxy_test
+	./$(BUILD)/route_test
 	./$(BUILD)/netbuild_test
 	./$(BUILD)/sender_test
 	./$(BUILD)/tracker_test

@@ -1630,7 +1630,13 @@ static int cmd_off(const char *pid_file, const char *iface_override)
     pid_path = effective_pid_file(pid_file, pid_path_buf, sizeof(pid_path_buf));
     (void)resolve_stop_interface(ifname, sizeof(ifname), iface_override);
     err[0] = '\0';
-    if (read_verified_pid(pid_path, &pid, err, sizeof(err)) < 0) {
+    if (access(pid_path, F_OK) != 0) {
+        /*
+         * No pid file at all is the normal state after a clean shutdown or a
+         * reboot (/var/run is a tmpfs).  Do not turn it into an error message:
+         * `rawveil off` should look quiet and idempotent.
+         */
+    } else if (read_verified_pid(pid_path, &pid, err, sizeof(err)) < 0) {
         fprintf(stderr, "rawveil: %s\n", err);
     } else {
         have_pid = 1;

@@ -56,6 +56,17 @@ size_t rv_quic_build_version_negotiation(const uint8_t *dcid, size_t dcid_len,
                                          const uint8_t *scid, size_t scid_len,
                                          uint8_t *out, size_t out_size);
 
+/*
+ * Version negotiation packet with an *empty* supported-version list.
+ * RFC 9000 6.2: on receiving it the client MUST abandon QUIC and fall back to
+ * TCP.  Used by quic_block so the browser switches transport immediately
+ * instead of waiting out a multi-second handshake timeout (the "video takes
+ * 10 seconds to start" symptom).
+ */
+size_t rv_quic_build_vn_no_support(const uint8_t *dcid, size_t dcid_len,
+                                   const uint8_t *scid, size_t scid_len,
+                                   uint8_t *out, size_t out_size);
+
 int rv_quic_parse(const uint8_t *data, size_t len, rv_quic_info *info);
 
 /*

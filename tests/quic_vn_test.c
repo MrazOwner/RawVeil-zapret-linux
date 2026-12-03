@@ -52,6 +52,19 @@ int main(void)
                                             sizeof(packet)) == 0,
           "vn: missing DCID is rejected");
 
+    /* quic_block: VN with an empty version list must be parseable, shorter
+     * than the decoy VN, and carry no version at all. */
+    len = rv_quic_build_vn_no_support(scid, sizeof(scid), dcid, sizeof(dcid),
+                                      packet, sizeof(packet));
+    check(len == 1 + 4 + 1 + 4 + 1 + 8, "vn-none: exact header length");
+    check(rv_quic_parse(packet, len, &info) == 1, "vn-none: parses as QUIC");
+    check(info.version == 0, "vn-none: version field is zero");
+    check(info.is_version_negotiation == 1, "vn-none: recognised as VN");
+    check(len + 4 <= 64 && (size_t)len == (size_t)(1 + 4 + 1 + 4 + 1 + 8),
+          "vn-none: carries zero supported versions");
+    check(rv_quic_build_vn_no_support(scid, 4, dcid, 8, packet, 10) == 0,
+          "vn-none: small buffer is rejected");
+
     printf("%s (%d failure(s))\n", failures == 0 ? "PASS" : "FAIL", failures);
     return failures == 0 ? 0 : 1;
 }

@@ -222,6 +222,11 @@ typedef struct rv_sni_cache_entry {
     time_t updated;
 } rv_sni_cache_entry;
 
+typedef struct rv_compiled_route {
+    char sni[RV_MAX_FILTER_SNI];
+    rv_compiled_profile *profile;
+} rv_compiled_route;
+
 struct rv_engine {
     const rv_config *cfg;
     rv_sender *sender;
@@ -231,6 +236,10 @@ struct rv_engine {
 
     rv_compiled_profile *profiles;
     size_t profile_count;
+    /* [route.*]: SNI pattern -> profile, consulted before the score matcher. */
+    rv_compiled_route *routes;
+    size_t route_count;
+    rv_compiled_profile *default_route_profile;
     rv_sni_cache_entry sni_cache[RV_SNI_CACHE_MAX];
     size_t sni_cache_count;
     time_t sni_cache_saved_at;   /* last successful write, 0 = never */

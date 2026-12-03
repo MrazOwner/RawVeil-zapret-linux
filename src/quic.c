@@ -730,3 +730,30 @@ size_t rv_quic_build_version_negotiation(const uint8_t *dcid, size_t dcid_len,
     n += sizeof(versions);
     return n;
 }
+
+size_t rv_quic_build_vn_no_support(const uint8_t *dcid, size_t dcid_len,
+                                   const uint8_t *scid, size_t scid_len,
+                                   uint8_t *out, size_t out_size)
+{
+    /* No version list at all: "I speak none of your versions", which tells the
+     * client to give up on QUIC right now instead of retrying. */
+    size_t need = 1 + 4 + 1 + dcid_len + 1 + scid_len;
+    size_t n = 0;
+
+    if (out == NULL || dcid == NULL || scid == NULL || out_size < need ||
+        dcid_len > RV_QUIC_MAX_CID || scid_len > RV_QUIC_MAX_CID) {
+        return 0;
+    }
+    out[n++] = 0x80 | 0x40; /* long header form, fixed bit */
+    out[n++] = 0;           /* version 0 = version negotiation */
+    out[n++] = 0;
+    out[n++] = 0;
+    out[n++] = 0;
+    out[n++] = (uint8_t)dcid_len;
+    memcpy(out + n, dcid, dcid_len);
+    n += dcid_len;
+    out[n++] = (uint8_t)scid_len;
+    memcpy(out + n, scid, scid_len);
+    n += scid_len;
+    return n;
+}

@@ -1,0 +1,34 @@
+[Unit]
+Description=RawVeil DPI-bypass daemon
+Documentation=file:/usr/local/share/doc/rawveil/README.md
+# nftables must be ready before we install our tables; network-online makes
+# "interface = auto" see the real uplink instead of a down one.
+After=network-online.target nftables.service
+Wants=network-online.target nftables.service
+# Never give up restarting: a bad packet or a nft race must not leave the box
+# without bypass until the next manual start.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# Clean up whatever a killed instance left behind.  A stale `inet rawveil`
+# table is the classic reason "the config that worked yesterday does nothing":
+# traffic is still queued to a queue nobody reads.
+ExecStartPre=-/usr/sbin/nft delete table inet rawveil
+ExecStartPre=-/usr/sbin/nft delete table inet rawveil_dns
+ExecStart=/usr/local/bin/rawveil on --foreground --config /etc/rawveil/rawveil.conf
+ExecStopPost=-/usr/sbin/nft delete table inet rawveil
+ExecStopPost=-/usr/sbin/nft delete table inet rawveil_dns
+Restart=on-failure
+RestartSec=3
+# mixed: SIGTERM to the daemon, SIGKILL to a stuck thread, so nft tables still
+# get removed by ExecStopPost.
+KillMode=mixed
+TimeoutStopSec=15
+# /run is cleared on reboot; the daemon keeps its pid file and interface
+# marker here so `rawveil off` always finds the right instance.
+RuntimeDirectory=rawveil
+RuntimeDirectoryMode=0755
+
+[Install]
+WantedBy=multi-user.target
