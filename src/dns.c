@@ -770,7 +770,8 @@ static int doh_exchange(rv_dns *dns, const uint8_t *query, size_t query_len,
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
     curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_2TLS);
     rc = curl_easy_perform(curl);
-    if (rc == CURLE_OK && buf.len >= 12 && buf.len <= outsz) {
+    if (rc == CURLE_OK && buf.len >= 12 && buf.len <= outsz &&
+        memcmp(buf.data, query, 2) == 0) {
         memcpy(out, buf.data, buf.len);
         *out_len = buf.len;
     } else {
