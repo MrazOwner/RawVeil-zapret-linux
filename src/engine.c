@@ -1437,9 +1437,6 @@ static int resolve_pipeline_steps(rv_engine *engine, const rv_config *cfg)
 {
     size_t i;
 
-    for (i = 0; i < engine->profile_count; i++) {
-        engine->profiles[i].is_step = 0;
-    }
     for (i = 0; i < cfg->profile_count; i++) {
         const rv_profile *src = &cfg->profiles[i];
         rv_compiled_profile *prof = find_profile_by_name(engine, src->name);
@@ -1466,7 +1463,6 @@ static int resolve_pipeline_steps(rv_engine *engine, const rv_config *cfg)
             for (k = 0; k < engine->profile_count; k++) {
                 if (target == &engine->profiles[k] && n < RV_MAX_STEPS) {
                     prof->step_idx[n++] = (int)k;
-                    engine->profiles[k].is_step = 1;
                 }
             }
         }
@@ -2012,11 +2008,6 @@ int profile_matches(const rv_compiled_profile *profile,
                            const rv_packet *pkt, unsigned l7,
                            const char *sni)
 {
-    if (profile->is_step) {
-        /* Pipeline steps run in order under their pipeline, never on their own:
-         * otherwise the step profile would also match and shadow the pipeline. */
-        return 0;
-    }
     if (profile->proto != 0 && profile->proto != pkt->proto) {
         return 0;
     }

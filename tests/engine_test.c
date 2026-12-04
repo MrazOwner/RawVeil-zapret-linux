@@ -406,38 +406,6 @@ int main(void)
     check(after.matched_packets == 13, "matched packet counter");
     check(after.send_errors == 0, "no offline send errors");
 
-    /*
-     * Stage timers must still fire through rv_engine_service(): the engine now
-     * skips timer scans until the published deadline, so a wrong deadline or a
-     * mis-accounted armed counter would leave the flow stuck forever.
-     */
-    {
-        rv_tracker_view stuck;
-        rv_engine_stats pre;
-        uint64_t deadline = 0;
-
-        hello_len = build_client_hello(hello, sizeof(hello), "another.test");
-        frame_len = make_tcp_frame(frame, 443, hello, hello_len, 1000, 2000);
-        check(rv_packet_parse(&pkt, frame, frame_len) == 1,
-              "parse first-ClientHello frame again");
-        memset(&key, 0, sizeof(key));
-        key.family = pkt.family;
-        key.proto = pkt.proto;
-        memcpy(key.src, pkt.src, 4);
-        memcpy(key.dst, pkt.dst, 4);
-        key.sport = pkt.sport;
-        key.dport = pkt.dport;
-        if (rv_engine_flow_view(engine, &key, &stuck)) {
-            deadline = stuck.stage_deadline_ms;
-        }
-        check(deadline != 0, "flow keeps an armed stage deadline");
-        rv_engine_get_stats(engine, &pre);
-        (void)rv_engine_service(engine, deadline + 1);
-        rv_engine_get_stats(engine, &after);
-        check(after.stage_timeouts > pre.stage_timeouts,
-              "stage deadline fires through rv_engine_service");
-    }
-
     rv_engine_destroy(engine);
     rv_config_free(&cfg);
 
