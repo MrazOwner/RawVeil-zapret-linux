@@ -167,4 +167,19 @@ int rv_tracker_update_rx(rv_tracker *tracker, const rv_flow_key *key,
 void rv_tracker_expire(rv_tracker *tracker, time_t now);
 size_t rv_tracker_count(rv_tracker *tracker);
 
+/*
+ * Number of live flows with an armed stage timer.  This is maintained by the
+ * tracker itself (armed on set_stage, disarmed on clear/collect/expire/evict),
+ * so it can never drift the way an external counter does when a flow is
+ * forgotten.  Used as the fast-path guard for the timer scan.
+ */
+size_t rv_tracker_armed_count(rv_tracker *tracker);
+
+/*
+ * Earliest armed stage deadline in monotonic milliseconds, or UINT64_MAX when
+ * no timer is armed.  Recomputed by rv_tracker_collect_timers(), which lets the
+ * caller skip full scans until the deadline is actually due.
+ */
+uint64_t rv_tracker_next_deadline(rv_tracker *tracker);
+
 #endif /* RV_TRACKER_H */

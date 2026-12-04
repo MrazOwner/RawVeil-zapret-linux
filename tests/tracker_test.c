@@ -117,6 +117,36 @@ int main(void)
         check(rv_tracker_count(tracker) <= 8, "max_entries enforced");
     }
 
+    {
+        rv_tracker_timer timers[8];
+        uint64_t nearest = 0;
+        size_t got;
+
+        key4(&key, 6, 41000, 443);
+        (void)rv_tracker_touch(tracker, &key, 5000, &view);
+        rv_tracker_set_stage(tracker, &key, 0, 0, 5000000, 5000500);
+        check(rv_tracker_armed_count(tracker) == 1,
+              "stage timer arms the counter");
+        check(rv_tracker_next_deadline(tracker) == 5000500,
+              "earliest deadline is published");
+        rv_tracker_clear_deadline(tracker, &key);
+        check(rv_tracker_armed_count(tracker) == 0,
+              "clearing the deadline disarms the counter");
+        rv_tracker_set_stage(tracker, &key, 0, 0, 6000000, 6000600);
+        check(rv_tracker_armed_count(tracker) == 1, "stage timer re-armed");
+        got = rv_tracker_collect_timers(tracker, 6000700, timers, 8, &nearest);
+        check(got == 1 && timers[0].deadline_ms == 6000600,
+              "expired stage timer collected");
+        check(rv_tracker_armed_count(tracker) == 0,
+              "collecting a timer disarms the counter");
+        rv_tracker_set_stage(tracker, &key, 0, 0, 7000000, 7000700);
+        rv_tracker_expire(tracker, 100000);
+        check(rv_tracker_armed_count(tracker) == 0,
+              "expiring the flow disarms the counter");
+        check(rv_tracker_next_deadline(tracker) == UINT64_MAX,
+              "no deadline after expiry");
+    }
+
     rv_tracker_clear(tracker);
     check(rv_tracker_count(tracker) == 0, "clear");
     rv_tracker_destroy(tracker);

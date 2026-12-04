@@ -1293,6 +1293,7 @@ static void run_loop(rv_config *cfg, const rv_cli *cli, rv_capture *cap,
                      time_t started)
 {
     time_t last_expire = time(NULL);
+    time_t last_diag = time(NULL);
 
     while (!g_stop) {
         if (g_reload) {
@@ -1309,6 +1310,37 @@ static void run_loop(rv_config *cfg, const rv_cli *cli, rv_capture *cap,
             if (now - last_expire >= 30) {
                 rv_engine_expire(engine, now);
                 last_expire = now;
+            }
+            /*
+             * Periodic self-diagnostic: the numbers that grow over time tell
+             * whether the daemon is degrading (flow table saturation, timer
+             * scanning, kernel drops) long before it becomes visible to the
+             * user.
+             */
+            if (now - last_diag >= 60) {
+                rv_engine_stats es;
+                rv_capture_stats cs;
+
+                rv_engine_get_stats(engine, &es);
+                rv_capture_get_stats(cap, &cs);
+                LOG_INFO("diag: flows=%zu armed=%zu timer_scans=%llu "
+                         "tracker_full=%llu stage_timeouts=%llu "
+                         "stage_advances=%llu bypasses=%llu verified=%llu "
+                         "verdict_errors=%llu enobufs=%llu batch_errors=%llu "
+                         "no_id=%llu",
+                         rv_engine_tracker_count(engine),
+                         rv_engine_armed_count(engine),
+                         (unsigned long long)es.timer_scans,
+                         (unsigned long long)es.tracker_full,
+                         (unsigned long long)es.stage_timeouts,
+                         (unsigned long long)es.stage_advances,
+                         (unsigned long long)es.flow_bypasses,
+                         (unsigned long long)es.verified_flows,
+                         (unsigned long long)cs.verdict_errors,
+                         (unsigned long long)cs.rx_enobufs,
+                         (unsigned long long)cs.nfq_batch_errors,
+                         (unsigned long long)cs.no_packet_id);
+                last_diag = now;
             }
         }
 

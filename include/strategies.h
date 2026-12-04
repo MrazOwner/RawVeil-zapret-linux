@@ -41,6 +41,8 @@ typedef struct rv_engine_stats {
     uint64_t verified_flows;   /* ServerHello observed                   */
     uint64_t blocked_packets;  /* dropped by policy (block)              */
     uint64_t resplit_capped;   /* retransmit budget exhausted -> original */
+    uint64_t tracker_full;     /* flow table full, packet resent untouched */
+    uint64_t timer_scans;      /* full stage-timer scans performed          */
 } rv_engine_stats;
 
 /* Per-profile counters exposed in the statistics file. */
@@ -157,6 +159,7 @@ unsigned rv_engine_auto_ttl(const rv_engine *engine);
 void rv_engine_expire(rv_engine *engine, time_t now);
 void rv_engine_get_stats(rv_engine *engine, rv_engine_stats *out);
 size_t rv_engine_tracker_count(rv_engine *engine);
+size_t rv_engine_armed_count(rv_engine *engine);
 
 /* Copy per-profile policy counters (up to max rows); returns the row count. */
 size_t rv_engine_profile_stats(rv_engine *engine, rv_profile_stats_row *rows,
