@@ -129,6 +129,7 @@ collect_configs() {
     for f in "$ROOT"/etc/*.conf "$ROOT"/etc/presets/*.conf \
              "$ROOT"/etc/matrix/*.conf "$ROOT"/etc/matrix-ws/*.conf \
              "$ROOT"/etc/matrix-deep/*.conf "$ROOT"/etc/matrix-zapret/*.conf \
+             "$ROOT"/etc/matrix-pipeline/*.conf \
              "$ROOT"/etc/variants/*.conf \
              "$ROOT"/etc/video/*.conf \
              "$ROOT"/etc/best/*.conf; do
