@@ -26,12 +26,11 @@ queue_num = 200
 log_level = info
 '
 
-PROFILES='[profile.m_midsld]
+PROF_MIDSLD='[profile.m_midsld]
 enabled = true
 filter_proto = tcp
 filter_ports = 443
 filter_l7 = tls
-lists = ../lists/broad.txt
 strategy = multisplit
 split_sni = midsld
 segments = 3
@@ -41,13 +40,13 @@ replace_original = true
 on_verified = bypass
 on_rst = bypass
 on_timeout = bypass
+'
 
-[profile.m_pos2]
+PROF_POS2='[profile.m_pos2]
 enabled = true
 filter_proto = tcp
 filter_ports = 443
 filter_l7 = tls
-lists = ../lists/broad.txt
 strategy = multisplit
 split_pos = 2
 segments = 2
@@ -56,13 +55,13 @@ replace_original = true
 on_verified = bypass
 on_rst = bypass
 on_timeout = bypass
+'
 
-[profile.m_seqovl_sni]
+PROF_SEQOVL='[profile.m_seqovl_sni]
 enabled = true
 filter_proto = tcp
 filter_ports = 443
 filter_l7 = tls
-lists = ../lists/broad.txt
 strategy = multisplit
 split_sni = midsld
 segments = 3
@@ -74,8 +73,9 @@ replace_original = true
 on_verified = bypass
 on_rst = bypass
 on_timeout = bypass
+'
 
-[profile.q_block]
+PROF_QBLOCK='[profile.q_block]
 enabled = true
 filter_proto = udp
 filter_ports = 443
@@ -86,37 +86,45 @@ replace_original = false
 '
 
 n=0
-emit() { # emit <name> <pipeline steps>
+
+# emit <name> "<extra profiles>" "<pipeline steps>"
+#
+# Only the profiles a pipeline actually references are written: a helper
+# profile left in the file would also match on its own and shadow the pipeline.
+emit() {
     {
         printf '%s\n' "$GLOBAL"
-        printf '%s\n' "$PROFILES"
+        [ -n "$2" ] && printf '%s\n' "$2"
         printf '[pipeline.web]\nfilter_proto = tcp\nfilter_ports = 443\n'
         printf 'filter_l7 = tls\nlists = ../lists/broad.txt\n'
-        printf '%s\n' "$2"
+        printf '%s\n' "$3"
+        printf '\n'
+        printf '%s\n' "$PROF_QBLOCK"
     } >"$OUT/$1.conf"
     n=$((n + 1))
 }
 
 # 1-3: fake step (разные блобы) -> разрез midsld
-emit pl01-fake-zero4-6 "$(printf 'step = fake:blob=zero4:count=6:ttl=4:ip_id=zero\nstep = m_midsld')"
-emit pl02-fake-zero4-11 "$(printf 'step = fake:blob=zero4:count=11:ttl=3\nstep = m_midsld')"
-emit pl03-fake-tlshdr-6 "$(printf 'step = fake:blob=tls_hdr:count=6:ttl=4\nstep = m_midsld')"
+emit pl01-fake-zero4-6 "$PROF_MIDSLD" "$(printf 'step = fake:blob=zero4:count=6:ttl=4:ip_id=zero\nstep = m_midsld')"
+emit pl02-fake-zero4-11 "$PROF_MIDSLD" "$(printf 'step = fake:blob=zero4:count=11:ttl=3\nstep = m_midsld')"
+emit pl03-fake-tlshdr-6 "$PROF_MIDSLD" "$(printf 'step = fake:blob=tls_hdr:count=6:ttl=4\nstep = m_midsld')"
 
 # 4-5: разрез pos2 как control и с фейком
-emit pl04-pos2-control "$(printf 'step = m_pos2')"
-emit pl05-fake-zero4-pos2 "$(printf 'step = fake:blob=zero4:count=6:ttl=4\nstep = m_pos2')"
+emit pl04-pos2-control "$PROF_POS2" "$(printf 'step = m_pos2')"
+emit pl05-fake-zero4-pos2 "$PROF_POS2" "$(printf 'step = fake:blob=zero4:count=6:ttl=4\nstep = m_pos2')"
 
 # 6-7: decoy SNI в перекрытии
-emit pl06-seqovl-sni "$(printf 'step = m_seqovl_sni')"
-emit pl07-fake-seqovl-sni "$(printf 'step = fake:blob=zero4:count=4:ttl=4\nstep = m_seqovl_sni')"
+emit pl06-seqovl-sni "$PROF_SEQOVL" "$(printf 'step = m_seqovl_sni')"
+emit pl07-fake-seqovl-sni "$PROF_SEQOVL" "$(printf 'step = fake:blob=zero4:count=4:ttl=4\nstep = m_seqovl_sni')"
 
 # 8: control без фейков
-emit pl08-midsld-control "$(printf 'step = m_midsld')"
+emit pl08-midsld-control "$PROF_MIDSLD" "$(printf 'step = m_midsld')"
 
 # 9: три шага
-emit pl09-three-steps "$(printf 'step = fake:blob=zero4:count=4:ttl=4\nstep = m_pos2\nstep = m_midsld')"
+emit pl09-three-steps "$PROF_MIDSLD
+$PROF_POS2" "$(printf 'step = fake:blob=zero4:count=4:ttl=4\nstep = m_pos2\nstep = m_midsld')"
 
-# 10: инлайн-разрез + pattern (без профиля)
-emit pl10-inline-split-pattern "$(printf 'step = split:pos=2:seqovl=652:pattern=google_ch\nstep = m_midsld')"
+# 10: инлайн-разрез с pattern + midsld
+emit pl10-inline-split-pattern "$PROF_MIDSLD" "$(printf 'step = split:pos=2:seqovl=652:pattern=google_ch\nstep = m_midsld')"
 
 printf 'generated %d configs in %s\n' "$n" "$OUT"

@@ -180,6 +180,9 @@ typedef struct rv_compiled_profile {
      * on the same packet.  Empty = ordinary single-strategy profile. */
     int step_idx[RV_MAX_STEPS];
     size_t step_count;
+    /* Set when the profile is only used as a pipeline step: such profiles are
+     * never selected by the matcher, only executed in order by their pipeline. */
+    int is_step;
     unsigned udp_pad_min;      /* pad fake UDP datagrams up to this size  */
     unsigned udp_pad_max;      /* ... and at most this size (0 = off)     */
     int fake_sni_rotate;

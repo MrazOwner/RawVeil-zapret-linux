@@ -135,6 +135,15 @@ $(BUILD)/engine_test: tests/engine_test.c src/engine.c src/hostlist.c $(wildcard
 	      src/sender.c src/tracker.c src/dataphase.c src/config.c src/log.c src/packet.c \
 	      $(LDLIBS)
 
+$(BUILD)/pipeline_probe_test: tests/pipeline_probe_test.c src/engine.c src/hostlist.c $(wildcard src/actions/*.c) src/tls_parser.c \
+                      src/l7.c src/quic.c src/netbuild.c src/sender.c src/tracker.c src/dataphase.c \
+                      src/config.c src/log.c src/packet.c \
+                      include/*.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/pipeline_probe_test.c \
+	      src/engine.c src/hostlist.c $(wildcard src/actions/*.c) src/tls_parser.c src/l7.c src/quic.c src/netbuild.c \
+	      src/sender.c src/tracker.c src/dataphase.c src/config.c src/log.c src/packet.c \
+	      $(LDLIBS)
+
 $(BUILD)/auto_rx_test: tests/auto_rx_test.c src/engine.c src/hostlist.c $(wildcard src/actions/*.c) \
                         src/tls_parser.c src/l7.c src/quic.c src/netbuild.c \
                         src/sender.c src/tracker.c src/dataphase.c src/config.c src/log.c \
