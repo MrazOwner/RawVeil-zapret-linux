@@ -1,4 +1,6 @@
 #include "netbuild.h"
+#include <netinet/in.h>
+#include <sys/socket.h>
 #include "packet.h"
 
 #include <stdio.h>
@@ -319,6 +321,109 @@ int main(void)
         if (rv_ip_set_id(ipf, 10, 0) != -1) {
             printf("FAIL: short frame accepted\n");
             failures++;
+        }
+    }
+
+    {
+        /* The IP header may claim more bytes than NFQUEUE delivered. */
+        uint8_t f[64];
+        rv_packet p;
+        size_t flen = sizeof(f);
+
+        memset(f, 0, sizeof(f));
+        memset(&p, 0, sizeof(p));
+        f[0] = 0x45;            /* IPv4, IHL 5 */
+        f[2] = 0xff;            /* total length 65535 */
+        f[3] = 0xff;
+        f[12] = 0x50;           /* TCP data offset 5 */
+        p.family = AF_INET;
+        p.proto = IPPROTO_TCP;
+        p.l3_hdr_len = 20;
+        p.l4_hdr_len = 20;
+        p.l4_off = 20;
+        p.payload_off = 40;
+        p.payload_len = 24;
+        if (rv_tcp_add_md5_option(f, &flen, sizeof(f), &p) != -1) {
+            printf("FAIL: md5 option accepted a truncated frame\n");
+            failures++;
+        }
+        if (rv_tcp_set_window(f, sizeof(f), &p, 1000) != -1) {
+            printf("FAIL: set_window accepted a truncated frame\n");
+            failures++;
+        }
+        if (rv_tcp_set_urgent(f, sizeof(f), &p, 1) != -1) {
+            printf("FAIL: set_urgent accepted a truncated frame\n");
+            failures++;
+        }
+    }
+    {
+        /* AF_INET6 with a 20-byte L3 header would underflow the payload
+         * length; the builder must refuse instead. */
+        uint8_t orig[64];
+        uint8_t out[128];
+        rv_packet p;
+        size_t outlen = 0;
+
+        memset(orig, 0, sizeof(orig));
+        memset(&p, 0, sizeof(p));
+        p.family = AF_INET6;
+        p.proto = IPPROTO_UDP;
+        p.l3_hdr_len = 20;
+        p.l4_hdr_len = 8;
+        p.l4_off = 20;
+        if (rv_build_udp_l3(orig, sizeof(orig), &p, NULL, 0, 0, out,
+                            sizeof(out), &outlen) != -1) {
+            printf("FAIL: IPv6 short L3 header accepted\n");
+            failures++;
+        }
+    }
+
+    {
+        /* IPv6 with a DestOpt extension header: the fragment header goes
+         * after the chain, and the payload length counts ext + frag + data. */
+        uint8_t full[64];
+        uint8_t out[128];
+        rv_packet p;
+        size_t outlen = 0;
+
+        memset(full, 0, sizeof(full));
+        memset(&p, 0, sizeof(p));
+        full[0] = 0x60;         /* IPv6 */
+        full[6] = 60;           /* next header: destination options */
+        full[7] = 64;           /* hop limit */
+        full[40] = 17;          /* DestOpt next header: UDP */
+        full[41] = 0;           /* DestOpt length: 8 bytes */
+        p.family = AF_INET6;
+        p.proto = IPPROTO_UDP;
+        p.l3_hdr_len = 48;
+        p.l4_hdr_len = 8;
+        p.l4_off = 48;
+        if (rv_build_ip_fragment_l3(full, sizeof(full), &p, 0, 16, 1,
+                                    0x11223344u, out, sizeof(out),
+                                    &outlen) != 0) {
+            printf("FAIL: IPv6 ext-header fragment rejected\n");
+            failures++;
+        } else {
+            if (outlen != 48u + 8u + 16u) {
+                printf("FAIL: ext fragment length %zu\n", outlen);
+                failures++;
+            }
+            if (out[6] != 60 || out[40] != 44) {
+                printf("FAIL: ext chain not rewired to fragment header\n");
+                failures++;
+            }
+            if (out[48] != 17) {
+                printf("FAIL: fragment header lost the upper protocol\n");
+                failures++;
+            }
+            if ((((uint16_t)out[4] << 8) | out[5]) != 32u) {
+                printf("FAIL: IPv6 payload length wrong\n");
+                failures++;
+            }
+            if ((((uint16_t)out[50] << 8) | out[51]) != 0x0001u) {
+                printf("FAIL: fragment field (MF + offset) wrong\n");
+                failures++;
+            }
         }
     }
 

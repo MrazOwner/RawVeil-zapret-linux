@@ -3505,7 +3505,15 @@ rv_flow_disposition flow_advance(rv_engine *engine,
         rv_tracker_mark_profile_failed(engine->tracker, key,
                                        (unsigned)from_index);
         view->failed_profiles |= 1ULL << from_index;
-        if (view->sni[0] != '\0') {
+        /*
+         * Persist the verdict only when another stage will actually be
+         * tried.  With on_rst/on_timeout=bypass an RST or a timeout proves
+         * nothing about the strategy (the port may be closed, the server may
+         * reset for its own reasons), and storing it in the persistent cache
+         * would slowly blacklist every profile for that SNI and turn the host
+         * into a permanent bypass.  No cache entry is created on bypass.
+         */
+        if (terminal == RV_TERMINAL_NEXT && view->sni[0] != '\0') {
             rv_sni_cache_entry *cache = sni_cache_find(engine, view->sni, 1);
 
             if (cache != NULL) {

@@ -814,6 +814,9 @@ int send_one_tcp_fake(rv_engine *engine,
         if (profile->fake_md5sig &&
             rv_tcp_add_md5_option(buf, &len, RV_MAX_FRAME, pkt) == 0) {
             engine->tx_frames[engine->tx_count - 1].len = len;
+        } else if (profile->fake_md5sig) {
+            LOG_DEBUG("profile '%s': MD5 option does not fit the TCP "
+                      "header; fake sent without it", profile->name);
         }
         /*
          * PAWS: a fake with a stale timestamp is dropped by the server but

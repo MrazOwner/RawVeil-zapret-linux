@@ -127,6 +127,9 @@ int rv_build_tcp_l3(const uint8_t *orig, size_t orig_len,
     l4_off = pkt->l3_hdr_len;
     l4_len = pkt->l4_hdr_len + payload_len;
     l3_len = pkt->l3_hdr_len + l4_len;
+    if (pkt->family == AF_INET6 && l3_len < 40u) {
+        return -1;
+    }
     memcpy(out, orig + pkt->l2_len, pkt->l3_hdr_len + pkt->l4_hdr_len);
     if (payload_len > 0) {
         memcpy(out + l4_off + pkt->l4_hdr_len, payload, payload_len);
@@ -182,6 +185,9 @@ int rv_build_udp_l3(const uint8_t *orig, size_t orig_len,
     l4_off = pkt->l3_hdr_len;
     l4_len = pkt->l4_hdr_len + payload_len;
     l3_len = pkt->l3_hdr_len + l4_len;
+    if (pkt->family == AF_INET6 && l3_len < 40u) {
+        return -1;
+    }
     memcpy(out, orig + pkt->l2_len, pkt->l3_hdr_len + pkt->l4_hdr_len);
     if (payload_len > 0) {
         memcpy(out + l4_off + pkt->l4_hdr_len, payload, payload_len);
@@ -266,6 +272,16 @@ int rv_tcp_add_md5_option(uint8_t *frame, size_t *frame_len,
         }
         payload_len = (size_t)plen + 40u - pkt->l3_hdr_len - old_hdr;
     }
+    /*
+     * The length fields describe the packet on the wire, not the bytes we
+     * hold: NFQUEUE delivers a snaplen-truncated copy (and GSO frames claim
+     * up to 64 KiB).  Using the declared length here would move/copy data
+     * past the end of the buffer.
+     */
+    if (l4_off + old_hdr > *frame_len ||
+        payload_len > *frame_len - l4_off - old_hdr) {
+        return -1;
+    }
     memmove(frame + l4_off + new_hdr,
             frame + l4_off + old_hdr, payload_len);
     memset(frame + l4_off + old_hdr, 0, 20);
@@ -333,6 +349,10 @@ int rv_tcp_set_window(uint8_t *frame, size_t frame_len,
         }
         l4_len = (size_t)plen + 40u - pkt->l3_hdr_len;
     }
+    /* Never checksum beyond the captured bytes. */
+    if (l4_len > frame_len - l4_off) {
+        return -1;
+    }
     write_be16(frame + l4_off + 14, window);
     frame[l4_off + 16] = 0;
     frame[l4_off + 17] = 0;
@@ -372,6 +392,10 @@ int rv_tcp_set_urgent(uint8_t *frame, size_t frame_len,
             return -1;
         }
         l4_len = (size_t)plen + 40u - pkt->l3_hdr_len;
+    }
+    /* Never checksum beyond the captured bytes. */
+    if (l4_len > frame_len - l4_off) {
+        return -1;
     }
     frame[l4_off + 13] |= 0x20u; /* URG */
     write_be16(frame + l4_off + 18, urgent);
@@ -456,6 +480,9 @@ int rv_tcp_shift_timestamp(uint8_t *frame, size_t frame_len,
                 }
                 l4_len = (size_t)plen + 40u - pkt->l3_hdr_len;
             }
+            if (l4_len > frame_len - l4_off) {
+                return -1;
+            }
             frame[l4_off + 16] = 0;
             frame[l4_off + 17] = 0;
             sum = pseudo_sum(pkt, l4_len);
@@ -467,6 +494,43 @@ int rv_tcp_shift_timestamp(uint8_t *frame, size_t frame_len,
         pos += olen;
     }
     return -1; /* no timestamp option */
+}
+
+
+/*
+ * Find the last IPv6 extension header: its "next header" byte is where the
+ * fragment header has to be spliced in, and its value is the upper-layer
+ * protocol that the fragment header must point to.
+ * Returns 0 on success, -1 when the chain is malformed or already fragmented.
+ */
+static int ipv6_ext_tail(const uint8_t *l3, size_t l3_hdr_len,
+                         size_t *nh_off, uint8_t *upper_proto)
+{
+    size_t pos = 40;
+    uint8_t nh = l3[6];
+
+    while (pos < l3_hdr_len) {
+        size_t hlen;
+
+        if (nh == 0 || nh == 43 || nh == 60) {
+            hlen = ((size_t)l3[pos + 1] + 1u) * 8u;
+        } else if (nh == 51) {
+            hlen = ((size_t)l3[pos + 1] + 2u) * 4u;
+        } else {
+            return -1; /* fragment header or unknown: refuse */
+        }
+        if (hlen == 0 || pos + hlen > l3_hdr_len) {
+            return -1;
+        }
+        if (pos + hlen == l3_hdr_len) {
+            *nh_off = pos;
+            *upper_proto = l3[pos];
+            return 0;
+        }
+        nh = l3[pos];
+        pos += hlen;
+    }
+    return -1;
 }
 
 static void set_fragment_bits(uint8_t *p, int more, size_t offset)
@@ -522,17 +586,26 @@ int rv_build_ip_fragment_l3(const uint8_t *full_l3, size_t full_len,
     } else if (pkt->family == AF_INET6) {
         uint8_t *fh;
         uint16_t frag_field;
+        size_t ext_len = pkt->l3_hdr_len - 40u;
+        size_t nh_off = 6u;
+        uint8_t upper_proto = full_l3[6];
 
-        if (pkt->l3_hdr_len != 40) {
+        if (pkt->l3_hdr_len < 40 || pkt->l3_hdr_len > full_len) {
             return -1;
         }
-        out_len = 40u + 8u + frag_l4_len;
-        if (out_len > outsz || 8u + frag_l4_len > 65535u) {
+        if (ext_len > 0 &&
+            ipv6_ext_tail(full_l3, pkt->l3_hdr_len, &nh_off,
+                          &upper_proto) < 0) {
             return -1;
         }
-        memcpy(out, full_l3, 40u);
-        fh = out + 40u;
-        fh[0] = out[6];
+        out_len = pkt->l3_hdr_len + 8u + frag_l4_len;
+        if (out_len > outsz ||
+            ext_len + 8u + frag_l4_len > 65535u) {
+            return -1;
+        }
+        memcpy(out, full_l3, pkt->l3_hdr_len);
+        fh = out + pkt->l3_hdr_len;
+        fh[0] = upper_proto;
         fh[1] = 0;
         frag_field = (uint16_t)((frag_l4_offset / 8u) & 0x1fffu);
         if (more_fragments) {
@@ -540,9 +613,9 @@ int rv_build_ip_fragment_l3(const uint8_t *full_l3, size_t full_len,
         }
         write_be16(fh + 2, frag_field);
         write_be32(fh + 4, fragment_id);
-        out[6] = 44;
-        write_be16(out + 4, (uint16_t)(8u + frag_l4_len));
-        memcpy(out + 40u + 8u, full_l3 + copy_off, frag_l4_len);
+        out[nh_off] = 44; /* fragment header follows the extension chain */
+        write_be16(out + 4, (uint16_t)(ext_len + 8u + frag_l4_len));
+        memcpy(out + pkt->l3_hdr_len + 8u, full_l3 + copy_off, frag_l4_len);
     } else {
         return -1;
     }
