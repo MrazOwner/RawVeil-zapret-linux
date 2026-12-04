@@ -29,6 +29,10 @@ typedef struct rv_capture_stats {
     uint64_t truncated;
     uint64_t verdict_drop;      /* original packet suppressed (emitted)  */
     uint64_t verdict_accept;    /* original packet passed through        */
+    uint64_t verdict_errors;    /* nfq_set_verdict() returned < 0        */
+    uint64_t nfq_batch_errors;  /* nfq_handle_packet() aborted a batch   */
+    uint64_t rx_enobufs;        /* recv() reported ENOBUFS (kernel drop) */
+    uint64_t no_packet_id;      /* NFQUEUE packet without a header       */
     uint64_t rx_events;
     uint64_t rx_rst;
     uint64_t rx_server_hello;

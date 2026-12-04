@@ -1100,6 +1100,13 @@ static void write_stats(const rv_config *cfg, const rv_capture *cap,
         fprintf(fp, "incoming=%" PRIu64 "\n", st.incoming) < 0 ||
         fprintf(fp, "queue_dropped=%" PRIu64 "\n", st.verdict_drop) < 0 ||
         fprintf(fp, "queue_accepted=%" PRIu64 "\n", st.verdict_accept) < 0 ||
+        fprintf(fp, "queue_verdict_errors=%" PRIu64 "\n",
+                st.verdict_errors) < 0 ||
+        fprintf(fp, "queue_batch_errors=%" PRIu64 "\n",
+                st.nfq_batch_errors) < 0 ||
+        fprintf(fp, "queue_enobufs=%" PRIu64 "\n", st.rx_enobufs) < 0 ||
+        fprintf(fp, "queue_no_packet_id=%" PRIu64 "\n",
+                st.no_packet_id) < 0 ||
         fprintf(fp, "flow_bypass_updates=%" PRIu64 "\n",
                 st.flow_bypass_updates) < 0 ||
         fprintf(fp, "flow_expired=%" PRIu64 "\n", st.flow_expired) < 0 ||

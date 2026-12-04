@@ -113,6 +113,39 @@ int main(void)
     check(rc < 0, "invalid: route without sni is rejected");
     rv_config_free(&cfg);
 
+    /* --- pipelines --------------------------------------------------- */
+    rc = load_text("[profile.a]\nenabled = true\nfilter_proto = tcp\n"
+                   "filter_ports = 443\nfilter_l7 = tls\n"
+                   "strategy = multisplit\n"
+                   "[profile.b]\nenabled = true\nfilter_proto = tcp\n"
+                   "filter_ports = 443\nfilter_l7 = tls\n"
+                   "strategy = fake\nfake_count = 2\n"
+                   "[pipeline.web]\nfilter_proto = tcp\n"
+                   "filter_ports = 443\nfilter_l7 = tls\n"
+                   "step1 = b\nstep2 = a\n", &cfg, 1);
+    check(rc == 0, "pipeline: valid config loads");
+    rv_config_free(&cfg);
+
+    rc = load_text("[profile.a]\nenabled = true\nfilter_proto = tcp\n"
+                   "filter_ports = 443\nfilter_l7 = tls\n"
+                   "strategy = multisplit\n"
+                   "[pipeline.web]\nfilter_proto = tcp\n"
+                   "filter_ports = 443\nfilter_l7 = tls\n"
+                   "step1 = nope\n", &cfg, 0);
+    check(rc < 0, "pipeline: unknown step profile is rejected");
+    rv_config_free(&cfg);
+
+    rc = load_text("[profile.a]\nenabled = true\nfilter_proto = tcp\n"
+                   "filter_ports = 443\nfilter_l7 = tls\n"
+                   "strategy = multisplit\n"
+                   "[pipeline.inner]\nfilter_proto = tcp\n"
+                   "filter_ports = 443\nfilter_l7 = tls\nstep1 = a\n"
+                   "[pipeline.outer]\nfilter_proto = tcp\n"
+                   "filter_ports = 443\nfilter_l7 = tls\n"
+                   "step1 = inner\n", &cfg, 0);
+    check(rc < 0, "pipeline: nesting is rejected");
+    rv_config_free(&cfg);
+
     printf("%s (%d failure(s))\n", failures == 0 ? "PASS" : "FAIL", failures);
     return failures == 0 ? 0 : 1;
 }

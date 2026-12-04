@@ -72,17 +72,26 @@ int build_tcp_plan(const rv_compiled_profile *profile, size_t split_pos,
         }
         start = boundaries[i];
         end = boundaries[i + 1];
-        if (segments == 2 && i == 1 && profile->seqovl > 0) {
-            size_t overlap = (size_t)profile->seqovl;
-
-            start = overlap < split_pos ? split_pos - overlap : 0;
-        }
+        /* seqovl is applied in emit_tcp_plan (zapret semantics): pattern
+         * bytes are prepended to the first segment and its seq is shifted. */
         plan->start[plan->count] = start;
         plan->end[plan->count] = end;
         plan->logical[plan->count] = i;
         plan->count++;
     }
     return 0;
+
+    plan->ovl_len = 0;
+    plan->ovl_pat = NULL;
+    plan->ovl_pat_len = 0;
+    if (profile->seqovl > 0) {
+        plan->ovl_len = (size_t)profile->seqovl;
+        if (profile->seqovl_pattern_fake && profile->fake_payload != NULL &&
+            profile->fake_payload_len > 0) {
+            plan->ovl_pat = profile->fake_payload;
+            plan->ovl_pat_len = profile->fake_payload_len;
+        }
+    }
 }
 
 /* Emit plan segments [from, to); keeps PSH only on the final segment. */
@@ -124,6 +133,28 @@ int emit_tcp_plan(rv_engine *engine, const rv_tcp_plan *plan,
              * everything from the remaining segments. */
             if (plan->badseq_delta > 0 && k + 1 == to) {
                 seq -= plan->badseq_delta;
+            }
+            if (k == from && plan->ovl_len > 0) {
+                uint8_t tmp[2048];
+                size_t seg_len = plan->end[k] - plan->start[k];
+                size_t ovl = plan->ovl_len;
+                size_t i2;
+
+                if (ovl + seg_len <= sizeof(tmp)) {
+                    for (i2 = 0; i2 < ovl; i2++) {
+                        tmp[i2] = plan->ovl_pat_len > 0
+                                      ? plan->ovl_pat[i2 % plan->ovl_pat_len]
+                                      : 0;
+                    }
+                    memcpy(tmp + ovl,
+                           frame + pkt->payload_off + plan->start[k], seg_len);
+                    if (send_tcp_chunks(engine, frame, frame_len, pkt,
+                                        seq - (uint32_t)ovl, ack, flags, tmp,
+                                        ovl + seg_len, 0) < 0) {
+                        return -1;
+                    }
+                    continue;
+                }
             }
             if (send_tcp_chunks(engine, frame, frame_len, pkt, seq, ack,
                                 flags,

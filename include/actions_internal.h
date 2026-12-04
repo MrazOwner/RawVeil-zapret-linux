@@ -173,6 +173,11 @@ typedef struct rv_compiled_profile {
     int fake_flags;            /* 0 = reuse the captured TCP flags       */
     int fake_ts_offset;        /* TCP timestamp delta in ms (usually <0) */
     int ip_id_zero;            /* set IPv4 id = 0 on fakes (zapret ip_id=zero) */
+    int seqovl_pattern_fake;   /* seqovl pattern: use fake payload bytes */
+    /* Ordered pipeline: indices of the compiled profiles to run in sequence
+     * on the same packet.  Empty = ordinary single-strategy profile. */
+    int step_idx[RV_MAX_STEPS];
+    size_t step_count;
     unsigned udp_pad_min;      /* pad fake UDP datagrams up to this size  */
     unsigned udp_pad_max;      /* ... and at most this size (0 = off)     */
     int fake_sni_rotate;
@@ -279,7 +284,13 @@ typedef struct rv_tcp_plan {
     int ack_mode;    /* 0 = normal, 1 = +delta, 2 = -delta, 3 = alternate */
     unsigned ack_delta;
     unsigned badseq_delta; /* seq shifted back on the last segment */
+    /* zapret seqovl_pattern: prepend these bytes to the first segment and
+     * shift its seq back by ovl_len.  0 = plain behaviour. */
+    size_t ovl_len;
+    const uint8_t *ovl_pat;
+    size_t ovl_pat_len;
 } rv_tcp_plan;
+
 /* ===================== Bypass policy (stage machine) ==================== */
 
 typedef enum rv_failure_kind {

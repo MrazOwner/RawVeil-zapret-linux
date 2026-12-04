@@ -1026,6 +1026,17 @@ int compile_one_profile(rv_engine *engine, const rv_config *cfg,
         LOG_ERROR("profile '%s': min/max range is inverted", src->name);
         return -1;
     }
+    {
+        const char *pat = profile_str(cfg, src->name, "seqovl_pattern", "zero");
+
+        if (strcasecmp(pat, "fake") == 0) {
+            profile->seqovl_pattern_fake = 1;
+        } else if (*pat != '\0' && strcasecmp(pat, "zero") != 0) {
+            LOG_ERROR("profile '%s': seqovl_pattern must be 'zero' or 'fake'",
+                      src->name);
+            return -1;
+        }
+    }
     if (profile_int_strict(cfg, src->name, "seqovl_fake", 0, 10, 0, 65535,
                            &profile->seqovl_fake) < 0 ||
         profile_int_strict(cfg, src->name, "fake_quic_repeats", 0, 10,
@@ -1399,6 +1410,47 @@ int compile_one_profile(rv_engine *engine, const rv_config *cfg,
     return 1;
 }
 
+static int resolve_pipeline_steps(rv_engine *engine, const rv_config *cfg)
+{
+    size_t i;
+
+    for (i = 0; i < cfg->profile_count; i++) {
+        const rv_profile *src = &cfg->profiles[i];
+        rv_compiled_profile *prof = find_profile_by_name(engine, src->name);
+        size_t j;
+        size_t n = 0;
+
+        if (prof == NULL) {
+            continue;
+        }
+        prof->step_count = 0;
+        for (j = 0; j < src->kv_count; j++) {
+            rv_compiled_profile *target;
+            size_t k;
+
+            if (strncmp(src->kv[j].key, "step", 4) != 0) {
+                continue;
+            }
+            target = find_profile_by_name(engine, src->kv[j].value);
+            if (target == NULL) {
+                LOG_ERROR("pipeline '%s': unknown step '%s'", src->name,
+                          src->kv[j].value);
+                return -1;
+            }
+            for (k = 0; k < engine->profile_count; k++) {
+                if (target == &engine->profiles[k] && n < RV_MAX_STEPS) {
+                    prof->step_idx[n++] = (int)k;
+                }
+            }
+        }
+        if (n > 0) {
+            prof->step_count = n;
+            LOG_INFO("pipeline '%s': %zu step(s)", prof->name, n);
+        }
+    }
+    return 0;
+}
+
 static int compile_routes(rv_engine *engine, const rv_config *cfg)
 {
     size_t i;
@@ -1574,6 +1626,11 @@ rv_engine *engine_create_common(const rv_config *cfg,
     }
     engine->profiles = profiles;
     engine->profile_count = profile_count;
+    if (resolve_pipeline_steps(engine, cfg) < 0) {
+        (void)snprintf(err, errlen, "cannot resolve pipeline steps");
+        rv_engine_destroy(engine);
+        return NULL;
+    }
     if (compile_routes(engine, cfg) < 0) {
         (void)snprintf(err, errlen, "cannot build [route] table");
         rv_engine_destroy(engine);
@@ -3609,7 +3666,11 @@ rv_flow_disposition rv_engine_on_rx(rv_engine *engine,
                 engine->sni_cache_dirty = 1;
             }
         }
-        sni_cache_flush_if_due(engine, time(NULL));
+        /*
+         * No file I/O in the packet path: the cache is flushed by
+         * rv_engine_service(), which runs between packet batches instead of
+         * inside the NFQUEUE callback.
+         */
         view.rx_state = RV_FLOW_RX_VERIFIED_OK;
         view.stage_deadline_ms = 0;
         LOG_INFO("policy: server_hello -> verified (profile=%s stage=%d "
@@ -3801,8 +3862,27 @@ rv_flow_disposition rv_engine_on_packet(rv_engine *engine,
     }
 
     if (pkt->proto == IPPROTO_TCP) {
-        action = apply_tcp_strategy(engine, profile, &key, &view,
-                                    frame, frame_len, pkt);
+        if (profile->step_count > 0) {
+            size_t si;
+
+            action = 0;
+            for (si = 0; si < profile->step_count; si++) {
+                int one = apply_tcp_strategy(
+                    engine, &engine->profiles[profile->step_idx[si]],
+                    &key, &view, frame, frame_len, pkt);
+
+                if (one < 0) {
+                    action = one;
+                    break;
+                }
+                if (one > action) {
+                    action = one;
+                }
+            }
+        } else {
+            action = apply_tcp_strategy(engine, profile, &key, &view,
+                                        frame, frame_len, pkt);
+        }
     } else {
         action = apply_udp_strategy(engine, profile, &key, &view,
                                     frame, frame_len, pkt);
@@ -3901,6 +3981,10 @@ uint32_t rv_engine_service(rv_engine *engine, uint64_t now_ms)
 
     if (engine == NULL) {
         return 0;
+    }
+    /* Persist learned SNI decisions here, between packet batches. */
+    if (engine->cfg != NULL) {
+        sni_cache_flush_if_due(engine, time(NULL));
     }
     if (engine->timers_armed == 0) {
         return 0;

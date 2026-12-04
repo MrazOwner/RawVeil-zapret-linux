@@ -83,6 +83,8 @@ typedef struct rv_security_config {
     char required_caps[RV_MAX_STR];
 } rv_security_config;
 
+#define RV_MAX_STEPS 8
+
 typedef struct rv_route {
     char name[64];                 /* [route.NAME] */
     char sni[RV_MAX_STR];          /* comma/space separated suffixes */

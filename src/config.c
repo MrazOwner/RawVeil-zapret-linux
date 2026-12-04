@@ -1118,6 +1118,181 @@ static int apply_setting(rv_config *cfg, config_section sec,
     }
 }
 
+
+static size_t pipeline_step_count(const rv_profile *prof)
+{
+    size_t i;
+    size_t n = 0;
+
+    for (i = 0; i < prof->kv_count; i++) {
+        if (strncmp(prof->kv[i].key, "step", 4) == 0) {
+            n++;
+        }
+    }
+    return n;
+}
+
+
+/* Turn "step = op:k=v:..." into a synthetic profile plus a stepN reference. */
+static int expand_pipelines(rv_config *cfg)
+{
+    size_t i;
+
+    for (i = 0; i < cfg->profile_count; i++) {
+        size_t j;
+
+        for (j = 0; j < cfg->profiles[i].kv_count; j++) {
+            rv_profile *pipe = &cfg->profiles[i];
+            const char *val = pipe->kv[j].value;
+            char sub[96];
+            char *spec;
+            char *save = NULL;
+            char *op;
+            char *tok;
+            rv_profile *step;
+
+            if (strncmp(pipe->kv[j].key, "step", 4) != 0 ||
+                val == NULL || strchr(val, ':') == NULL) {
+                continue;
+            }
+            snprintf(sub, sizeof(sub), "%s__s%zu", pipe->name, j);
+            if (config_profile_find(cfg, sub) != NULL) {
+                continue; /* already expanded */
+            }
+            step = config_profile_create(cfg, sub);
+            if (step == NULL) {
+                return -1;
+            }
+            spec = strdup(val);
+            if (spec == NULL) {
+                return -1;
+            }
+            op = strtok_r(spec, ":", &save);
+            if (op == NULL) {
+                free(spec);
+                return -1;
+            }
+            (void)profile_kv_set(step, "enabled", "true");
+            (void)profile_kv_set(step, "filter_proto", "tcp");
+            (void)profile_kv_set(step, "filter_ports", "443");
+            (void)profile_kv_set(step, "filter_l7", "tls");
+            if (strcasecmp(op, "fake") == 0) {
+                (void)profile_kv_set(step, "strategy", "fake");
+            } else if (strcasecmp(op, "split") == 0) {
+                (void)profile_kv_set(step, "strategy", "multisplit");
+            } else if (strcasecmp(op, "quic_block") == 0) {
+                (void)profile_kv_set(step, "strategy", "quic_block");
+                (void)profile_kv_set(step, "filter_proto", "udp");
+                (void)profile_kv_set(step, "filter_l7", "quic_initial");
+            } else if (strcasecmp(op, "pass") == 0) {
+                (void)profile_kv_set(step, "strategy", "none");
+            } else {
+                LOG_ERROR("config: pipeline '%s': unknown step op '%s'",
+                          pipe->name, op);
+                free(spec);
+                return -1;
+            }
+            while ((tok = strtok_r(NULL, ":", &save)) != NULL) {
+                char *eq = strchr(tok, '=');
+                const char *k;
+                const char *v;
+
+                if (eq == NULL) {
+                    continue;
+                }
+                *eq = '\0';
+                k = tok;
+                v = eq + 1;
+                if (strcasecmp(k, "blob") == 0) {
+                    (void)profile_kv_set(step, "fake_blob", v);
+                } else if (strcasecmp(k, "pattern") == 0) {
+                    (void)profile_kv_set(step, "seqovl_pattern", "fake");
+                    (void)profile_kv_set(step, "fake_blob", v);
+                } else if (strcasecmp(k, "count") == 0) {
+                    (void)profile_kv_set(step, "fake_count", v);
+                } else if (strcasecmp(k, "ttl") == 0) {
+                    (void)profile_kv_set(step, "fake_ttl", v);
+                } else if (strcasecmp(k, "pos") == 0) {
+                    (void)profile_kv_set(step, "split_pos", v);
+                } else if (strcasecmp(k, "segments") == 0) {
+                    (void)profile_kv_set(step, "segments", v);
+                } else if (strcasecmp(k, "seqovl") == 0) {
+                    (void)profile_kv_set(step, "seqovl", v);
+                } else if (strcasecmp(k, "ip_id") == 0) {
+                    (void)profile_kv_set(step, "ip_id", v);
+                } else if (strcasecmp(k, "tcp_ts") == 0) {
+                    (void)profile_kv_set(step, "fake_ts_offset", v);
+                } else if (strcasecmp(k, "reverse") == 0) {
+                    (void)profile_kv_set(step, "split_reverse", v);
+                } else {
+                    LOG_WARN("config: pipeline '%s': unknown step arg '%s'",
+                             pipe->name, k);
+                }
+            }
+            free(spec);
+            /* Re-fetch: creating profiles may have moved the array. */
+            pipe = &cfg->profiles[i];
+            free(pipe->kv[j].value);
+            pipe->kv[j].value = strdup(step->name);
+            if (pipe->kv[j].value == NULL) {
+                return -1;
+            }
+        }
+        if (pipeline_step_count(&cfg->profiles[i]) > 0) {
+            if (profile_kv_get(&cfg->profiles[i], "enabled") == NULL) {
+                (void)profile_kv_set(&cfg->profiles[i], "enabled", "true");
+            }
+            if (profile_kv_get(&cfg->profiles[i], "strategy") == NULL) {
+                (void)profile_kv_set(&cfg->profiles[i], "strategy", "none");
+            }
+        }
+    }
+    return 0;
+}
+
+static int validate_pipelines(rv_config *cfg)
+{
+    size_t i;
+    size_t j;
+
+    for (i = 0; i < cfg->profile_count; i++) {
+        rv_profile *prof = &cfg->profiles[i];
+        size_t steps = pipeline_step_count(prof);
+
+        if (steps == 0) {
+            continue;
+        }
+        if (steps > RV_MAX_STEPS) {
+            LOG_ERROR("config: pipeline '%s' has %zu steps (max %d)",
+                      prof->name, steps, RV_MAX_STEPS);
+            return -1;
+        }
+        for (j = 0; j < prof->kv_count; j++) {
+            const char *target;
+            rv_profile *step_prof;
+
+            if (strncmp(prof->kv[j].key, "step", 4) != 0) {
+                continue;
+            }
+            target = prof->kv[j].value;
+            step_prof = config_profile_find(cfg, target);
+            if (step_prof == NULL) {
+                LOG_ERROR("config: pipeline '%s' step '%s' refers to an "
+                          "unknown profile", prof->name, target);
+                return -1;
+            }
+            if (pipeline_step_count(step_prof) != 0) {
+                LOG_ERROR("config: pipeline '%s' step '%s' is itself a "
+                          "pipeline (nesting is not supported)",
+                          prof->name, target);
+                return -1;
+            }
+        }
+        LOG_INFO("config: pipeline '%s' has %zu step(s)", prof->name, steps);
+    }
+    return 0;
+}
+
 static int validate_routes(rv_config *cfg)
 {
     size_t i;
@@ -1255,6 +1430,25 @@ int rv_config_load(rv_config *cfg, const char *path, int required)
                     break;
                 }
                 sec = SEC_ROUTE;
+            } else if (strncmp(name, "pipeline.", 9) == 0) {
+                const char *pname = name + 9;
+
+                if (!valid_profile_name(pname)) {
+                    LOG_ERROR("%s:%lu: invalid pipeline name '%s'", path,
+                              lineno, pname);
+                    ret = -1;
+                    break;
+                }
+                cur_profile = config_profile_find(cfg, pname);
+                if (cur_profile == NULL) {
+                    cur_profile = config_profile_create(cfg, pname);
+                }
+                if (cur_profile == NULL) {
+                    LOG_ERROR("%s:%lu: too many pipelines", path, lineno);
+                    ret = -1;
+                    break;
+                }
+                sec = SEC_PROFILE;
             } else if (strncmp(name, "profile.", 8) == 0) {
                 const char *pname = name + 8;
                 if (!valid_profile_name(pname)) {
@@ -1319,6 +1513,20 @@ int rv_config_load(rv_config *cfg, const char *path, int required)
             continue;
         }
         if (sec == SEC_PROFILE) {
+            if (strcmp(key, "step") == 0) {
+                /* Inline pipeline step: keep them ordered as step1..stepN. */
+                char numbered[32];
+                size_t n = 1;
+
+                for (;;) {
+                    snprintf(numbered, sizeof(numbered), "step%zu", n);
+                    if (profile_kv_get(cur_profile, numbered) == NULL) {
+                        break;
+                    }
+                    n++;
+                }
+                key = numbered;
+            }
             if (cur_profile == NULL ||
                 profile_kv_set(cur_profile, key, value) < 0) {
                 LOG_ERROR("%s:%lu: cannot store profile value", path,
@@ -1352,7 +1560,13 @@ int rv_config_load(rv_config *cfg, const char *path, int required)
     if (ret == 0 && rv_config_expand_args(cfg, path) < 0) {
         ret = -1;
     }
+    if (ret == 0 && expand_pipelines(cfg) < 0) {
+        ret = -1;
+    }
     if (ret == 0 && validate_routes(cfg) < 0) {
+        ret = -1;
+    }
+    if (ret == 0 && validate_pipelines(cfg) < 0) {
         ret = -1;
     }
 

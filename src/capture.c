@@ -828,6 +828,30 @@ static rv_verdict capture_process(rv_capture *cap, const uint8_t *l3,
 
 #ifdef RV_HAVE_NFQUEUE
 
+
+/*
+ * Send a verdict without ever aborting the receive batch.  A non-zero return
+ * from the NFQUEUE callback makes nfq_handle_packet() stop parsing the buffer
+ * that was already read from the socket, so the remaining packets in it would
+ * never be verdicted and would hang in the kernel queue.  Errors are counted
+ * and logged, the batch keeps going.
+ */
+static int nfq_reply(struct nfq_q_handle *qh, rv_capture *cap, uint32_t id,
+                     int drop)
+{
+    int rc = nfq_set_verdict(qh, id, drop ? NF_DROP : NF_ACCEPT, 0, NULL);
+
+    if (rc < 0) {
+        cap->stats.verdict_errors++;
+        if ((cap->stats.verdict_errors % 64u) == 1u) {
+            LOG_WARN("capture: nfq_set_verdict(id=%u,%s): %s (%llu total)",
+                     id, drop ? "drop" : "accept", strerror(errno),
+                     (unsigned long long)cap->stats.verdict_errors);
+        }
+    }
+    return 0;
+}
+
 static int rv_nfq_callback(struct nfq_q_handle *qh, struct nfgenmsg *nfmsg,
                         struct nfq_data *nfa, void *data)
 {
@@ -840,21 +864,28 @@ static int rv_nfq_callback(struct nfq_q_handle *qh, struct nfgenmsg *nfmsg,
 
     (void)nfmsg;
     ph = nfq_get_msg_packet_hdr(nfa);
-    if (ph != NULL) {
-        id = ntohl(ph->packet_id);
+    if (ph == NULL) {
+        /* Without a packet id no verdict can be addressed to this packet.
+         * Aborting the batch would strand every other packet in it. */
+        cap->stats.no_packet_id++;
+        if ((cap->stats.no_packet_id % 64u) == 1u) {
+            LOG_WARN("capture: NFQUEUE packet without header id "
+                     "(%llu total)",
+                     (unsigned long long)cap->stats.no_packet_id);
+        }
+        return 0;
     }
+    id = ntohl(ph->packet_id);
     l3_len = nfq_get_payload(nfa, &l3);
     if (l3_len <= 0 || l3 == NULL) {
         cap->stats.parse_errors++;
-        return nfq_set_verdict(qh, id, NF_ACCEPT, 0, NULL);
+        return nfq_reply(qh, cap, id, 0);
     }
     /* nfq_get_indev() is 0 for locally generated (outgoing) packets. */
     verdict = capture_process(cap, l3, (size_t)l3_len,
                               nfq_get_indev(nfa) != 0);
     cap->batch_count++;
-    return nfq_set_verdict(qh, id,
-                           verdict == RV_VERDICT_DROP ? NF_DROP : NF_ACCEPT,
-                           0, NULL);
+    return nfq_reply(qh, cap, id, verdict == RV_VERDICT_DROP);
 }
 
 static int open_queue(rv_capture *cap, char *err, size_t errlen)
@@ -1157,8 +1188,18 @@ int rv_capture_read(rv_capture *cap, struct rv_engine *engine, int timeout_ms)
                 ssize_t n = recv(pfd.fd, cap->buf, cap->buf_size, 0);
 
                 if (n < 0) {
-                    if (errno == EINTR || errno == EAGAIN ||
-                        errno == ENOBUFS) {
+                    if (errno == EINTR || errno == EAGAIN) {
+                        return 0;
+                    }
+                    if (errno == ENOBUFS) {
+                        /* The kernel dropped queued packets: not an error
+                         * of ours, but it must be visible in the stats. */
+                        cap->stats.rx_enobufs++;
+                        if ((cap->stats.rx_enobufs % 64u) == 1u) {
+                            LOG_WARN("capture: recv(NFQUEUE) ENOBUFS: "
+                                     "kernel dropped packets (%llu total)",
+                                     (unsigned long long)cap->stats.rx_enobufs);
+                        }
                         return 0;
                     }
                     cap->stats.read_errors++;
@@ -1166,7 +1207,20 @@ int rv_capture_read(rv_capture *cap, struct rv_engine *engine, int timeout_ms)
                     return -1;
                 }
                 cap->batch_count = 0;
-                (void)nfq_handle_packet(cap->h, (char *)cap->buf, (int)n);
+                {
+                    int hrc = nfq_handle_packet(cap->h, (char *)cap->buf,
+                                                (int)n);
+
+                    if (hrc < 0) {
+                        cap->stats.nfq_batch_errors++;
+                        if ((cap->stats.nfq_batch_errors % 64u) == 1u) {
+                            LOG_WARN("capture: nfq_handle_packet: %s "
+                                     "(%llu total)", strerror(errno),
+                                     (unsigned long long)
+                                         cap->stats.nfq_batch_errors);
+                        }
+                    }
+                }
                 handled = (int)cap->batch_count;
             }
         }
