@@ -259,8 +259,6 @@ struct rv_engine {
     time_t auto_ttl_updated;
     /* Number of flows with an armed stage timer (fast path guard). */
     size_t timers_armed;
-    /* Next time (monotonic ms) the stage-timer scan may be needed; 0 = now. */
-    uint64_t next_service_ms;
 
     uint8_t *tx_bufs[RV_MAX_TX_BATCH];
     rv_tx_frame tx_frames[RV_MAX_TX_BATCH];

@@ -1735,7 +1735,6 @@ int rv_engine_reload(rv_engine *engine, const rv_config *cfg,
     (void)sni_cache_load(engine);
     rv_tracker_clear(engine->tracker);
     engine->timers_armed = 0;
-    engine->next_service_ms = 0;
     LOG_INFO("strategies: reloaded %zu profile(s)", profile_count);
     return 0;
 }
@@ -3618,8 +3617,6 @@ void arm_stage(rv_engine *engine, const rv_flow_key *key,
     deadline = now_ms + (uint64_t)profile->timeout_ms;
     rv_tracker_set_stage(engine->tracker, key, index, profile->stage, now_ms,
                          deadline);
-    /* A new deadline must be seen by the next service call. */
-    engine->next_service_ms = 0;
     /* Persist the attempt so a retransmit of the same ClientHello keeps both
      * the deadline and the re-split budget instead of re-arming them. */
     rv_tracker_set_attempt_seq(engine->tracker, key, seq);
@@ -3885,17 +3882,7 @@ rv_flow_disposition rv_engine_on_packet(rv_engine *engine,
     }
 
     if (track_rc < 0) {
-        engine->stats.tracker_full++;
-        /*
-         * A per-packet warn would flood the journal and make the slowdown
-         * worse; report the first hit and then every thousandth.
-         */
-        if (engine->stats.tracker_full == 1 ||
-            engine->stats.tracker_full % 1000ULL == 0ULL) {
-            LOG_WARN("connection tracker is full (%llu packet(s)); resending "
-                     "original",
-                     (unsigned long long)engine->stats.tracker_full);
-        }
+        LOG_WARN("connection tracker is full; resending original packet");
         if (profile->replace_original && engine->redirect_original &&
             resend_original(engine, frame, frame_len, pkt) == 0) {
             (void)tx_flush(engine);
@@ -3996,11 +3983,6 @@ size_t rv_engine_tracker_count(rv_engine *engine)
     return engine != NULL ? rv_tracker_count(engine->tracker) : 0;
 }
 
-size_t rv_engine_armed_count(rv_engine *engine)
-{
-    return engine != NULL ? rv_tracker_armed_count(engine->tracker) : 0;
-}
-
 int rv_engine_flow_view(rv_engine *engine, const rv_flow_key *key,
                         rv_tracker_view *out)
 {
@@ -4035,23 +4017,9 @@ uint32_t rv_engine_service(rv_engine *engine, uint64_t now_ms)
     if (engine->cfg != NULL) {
         sni_cache_flush_if_due(engine, time(NULL));
     }
-    /*
-     * Fast path: the tracker maintains its own armed-timer count, so this guard
-     * cannot drift when a flow is expired or evicted.  Scanning the whole flow
-     * table on every packet was the reason the daemon slowed down as the table
-     * filled up.
-     */
-    if (rv_tracker_armed_count(engine->tracker) == 0) {
-        engine->timers_armed = 0;
-        engine->next_service_ms = 0;
+    if (engine->timers_armed == 0) {
         return 0;
     }
-    if (engine->next_service_ms > now_ms) {
-        uint64_t wait = engine->next_service_ms - now_ms;
-
-        return wait > 60000ULL ? 60000u : (uint32_t)wait;
-    }
-    engine->stats.timer_scans++;
     for (;;) {
         size_t i;
 
@@ -4085,13 +4053,11 @@ uint32_t rv_engine_service(rv_engine *engine, uint64_t now_ms)
             break;
         }
     }
-    engine->timers_armed = rv_tracker_armed_count(engine->tracker);
     if (nearest == UINT64_MAX) {
-        /* A full scan proved that no stage timer is armed. */
-        engine->next_service_ms = 0;
+        /* A full scan proved that no stage timer is armed: heal the counter. */
+        engine->timers_armed = 0;
         return 0;
     }
-    engine->next_service_ms = nearest;
     if (nearest <= now_ms) {
         return 0;
     }

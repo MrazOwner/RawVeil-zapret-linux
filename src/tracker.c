@@ -34,10 +34,6 @@ struct rv_tracker {
     int udp_timeout;
     pthread_mutex_t meta;
     size_t count;
-    /* Flows with a stage deadline armed; guard for the timer scan. */
-    size_t armed;
-    /* Earliest armed deadline (monotonic ms), UINT64_MAX when none. */
-    uint64_t next_deadline_ms;
 };
 
 static size_t addr_len(int family)
@@ -105,7 +101,6 @@ rv_tracker *rv_tracker_create(int max_entries, int tcp_timeout,
     tracker->max_entries = (size_t)max_entries;
     tracker->tcp_timeout = tcp_timeout;
     tracker->udp_timeout = udp_timeout;
-    tracker->next_deadline_ms = UINT64_MAX;
     tracker->buckets = calloc(tracker->bucket_count,
                               sizeof(*tracker->buckets));
     if (tracker->buckets == NULL) {
@@ -176,8 +171,6 @@ void rv_tracker_clear(rv_tracker *tracker)
     }
     pthread_mutex_lock(&tracker->meta);
     tracker->count = 0;
-    tracker->armed = 0;
-    tracker->next_deadline_ms = UINT64_MAX;
     pthread_mutex_unlock(&tracker->meta);
 }
 
@@ -208,9 +201,6 @@ int rv_tracker_touch_ex(rv_tracker *tracker, const rv_flow_key *key,
     for (entry = bucket->head; entry != NULL; entry = entry->next) {
         if (key_equal(&entry->key, key)) {
             if (entry_expired(tracker, entry, now)) {
-                if (entry->view.stage_deadline_ms != 0 && tracker->armed > 0) {
-                    tracker->armed--;
-                }
                 memset(&entry->view, 0, sizeof(entry->view));
                 entry->view.first_seen = now;
                 entry->view.profile_index = -1;
@@ -230,42 +220,32 @@ int rv_tracker_touch_ex(rv_tracker *tracker, const rv_flow_key *key,
 
     pthread_mutex_lock(&tracker->meta);
     if (tracker->count >= tracker->max_entries) {
-        /*
-         * The table is saturated.  Evicting only from the target bucket left
-         * every new flow in an empty bucket unanswered (touch returned -1 and
-         * the packet was passed through untouched) — new connections stalled
-         * while old state stayed forever.  Probe neighbouring buckets instead
-         * so a saturated table still accepts new flows.
-         */
-        size_t probe;
-        int evicted = 0;
+        tracker_entry *oldest = NULL;
+        tracker_entry *prev = NULL;
+        tracker_entry *oldest_prev = NULL;
+        tracker_entry *cursor = bucket->head;
 
-        for (probe = 1; probe <= tracker->bucket_count && !evicted; probe++) {
-            tracker_bucket *victim =
-                &tracker->buckets[(idx + probe) & (tracker->bucket_count - 1)];
-
-            if (victim == bucket) {
-                continue;
+        while (cursor != NULL) {
+            if (oldest == NULL ||
+                cursor->view.last_seen < oldest->view.last_seen) {
+                oldest = cursor;
+                oldest_prev = prev;
             }
-            pthread_mutex_lock(&victim->lock);
-            if (victim->head != NULL) {
-                tracker_entry *dead = victim->head;
-
-                victim->head = dead->next;
-                if (dead->view.stage_deadline_ms != 0 && tracker->armed > 0) {
-                    tracker->armed--;
-                }
-                tracker->count--;
-                free(dead);
-                evicted = 1;
-            }
-            pthread_mutex_unlock(&victim->lock);
+            prev = cursor;
+            cursor = cursor->next;
         }
-        if (!evicted) {
+        if (oldest == NULL) {
             pthread_mutex_unlock(&tracker->meta);
             pthread_mutex_unlock(&bucket->lock);
             return -1;
         }
+        if (oldest_prev == NULL) {
+            bucket->head = oldest->next;
+        } else {
+            oldest_prev->next = oldest->next;
+        }
+        tracker->count--;
+        free(oldest);
     }
 
     entry = calloc(1, sizeof(*entry));
@@ -424,22 +404,12 @@ void rv_tracker_set_stage(rv_tracker *tracker, const rv_flow_key *key,
     pthread_mutex_lock(&bucket->lock);
     entry = entry_lookup_locked(bucket, key);
     if (entry != NULL) {
-        int was_armed = entry->view.stage_deadline_ms != 0;
-
         entry->view.profile_index = profile_index;
         entry->view.stage = stage;
         entry->view.stage_started_ms = started_ms;
         entry->view.stage_deadline_ms = deadline_ms;
         entry->view.bypassed = 0;
         entry->view.resplits = 0;
-        if (!was_armed && deadline_ms != 0) {
-            tracker->armed++;
-        } else if (was_armed && deadline_ms == 0 && tracker->armed > 0) {
-            tracker->armed--;
-        }
-        if (deadline_ms != 0 && deadline_ms < tracker->next_deadline_ms) {
-            tracker->next_deadline_ms = deadline_ms;
-        }
     }
     pthread_mutex_unlock(&bucket->lock);
 }
@@ -458,9 +428,6 @@ void rv_tracker_clear_deadline(rv_tracker *tracker, const rv_flow_key *key)
     pthread_mutex_lock(&bucket->lock);
     entry = entry_lookup_locked(bucket, key);
     if (entry != NULL) {
-        if (entry->view.stage_deadline_ms != 0 && tracker->armed > 0) {
-            tracker->armed--;
-        }
         entry->view.stage_deadline_ms = 0;
     }
     pthread_mutex_unlock(&bucket->lock);
@@ -609,9 +576,6 @@ size_t rv_tracker_collect_timers(rv_tracker *tracker, uint64_t now_ms,
             out[written].stage = entry->view.stage;
             out[written].deadline_ms = deadline;
             entry->view.stage_deadline_ms = 0;
-            if (tracker->armed > 0) {
-                tracker->armed--;
-            }
             written++;
         }
         pthread_mutex_unlock(&bucket->lock);
@@ -619,7 +583,6 @@ size_t rv_tracker_collect_timers(rv_tracker *tracker, uint64_t now_ms,
             break; /* the caller re-runs the scan immediately */
         }
     }
-    tracker->next_deadline_ms = nearest;
     if (nearest_ms != NULL) {
         *nearest_ms = nearest;
     }
@@ -757,9 +720,6 @@ void rv_tracker_expire(rv_tracker *tracker, time_t now)
         while (entry != NULL) {
             tracker_entry *next = entry->next;
             if (entry_expired(tracker, entry, now)) {
-                if (entry->view.stage_deadline_ms != 0 && tracker->armed > 0) {
-                    tracker->armed--;
-                }
                 if (prev == NULL) {
                     bucket->head = next;
                 } else {
@@ -784,9 +744,6 @@ void rv_tracker_expire(rv_tracker *tracker, time_t now)
             tracker->count = 0;
         }
         pthread_mutex_unlock(&tracker->meta);
-        if (tracker->armed == 0) {
-            tracker->next_deadline_ms = UINT64_MAX;
-        }
     }
 }
 
@@ -801,16 +758,6 @@ size_t rv_tracker_count(rv_tracker *tracker)
     count = tracker->count;
     pthread_mutex_unlock(&tracker->meta);
     return count;
-}
-
-size_t rv_tracker_armed_count(rv_tracker *tracker)
-{
-    return tracker != NULL ? tracker->armed : 0;
-}
-
-uint64_t rv_tracker_next_deadline(rv_tracker *tracker)
-{
-    return tracker != NULL ? tracker->next_deadline_ms : UINT64_MAX;
 }
 
 /* Locate a live entry under its bucket lock; NULL when the flow is unknown. */
