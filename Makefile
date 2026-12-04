@@ -74,6 +74,11 @@ $(BUILD)/fuzz_test: tests/fuzz_test.c src/l7.c src/quic.c src/tls_parser.c \
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/fuzz_test.c \
 	      src/l7.c src/quic.c src/tls_parser.c $(LDLIBS)
 
+$(BUILD)/quic_rfc_test: tests/quic_rfc_test.c src/quic.c include/quic.h \
+                        | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/quic_rfc_test.c \
+	      src/quic.c $(LDLIBS)
+
 $(BUILD)/quic_vn_test: tests/quic_vn_test.c src/quic.c include/quic.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/quic_vn_test.c \
 	      src/quic.c $(LDLIBS)
@@ -216,13 +221,15 @@ TEST_BINS := $(BUILD)/tls_test $(BUILD)/quic_test \
              $(BUILD)/hostlist_test $(BUILD)/hostlist_e2e_test \
              $(BUILD)/hostlist_cache_test $(BUILD)/dataphase_test \
              $(BUILD)/dataphase_engine_test \
-             $(BUILD)/quic_vn_test $(BUILD)/fuzz_test \
+             $(BUILD)/quic_vn_test $(BUILD)/quic_rfc_test \
+             $(BUILD)/fuzz_test \
              $(BUILD)/fake_blob_test $(BUILD)/split_plan_test
 
 test: $(TEST_BINS) $(TARGET)
 	./$(BUILD)/tls_test
 	./$(BUILD)/quic_test
 	./$(BUILD)/quic_vn_test
+	./$(BUILD)/quic_rfc_test
 	./$(BUILD)/fuzz_test
 	./$(BUILD)/dns_test
 	./$(BUILD)/dns_cache_test

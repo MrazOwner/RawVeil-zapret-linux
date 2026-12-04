@@ -756,6 +756,23 @@ void free_profile_payloads(rv_compiled_profile *profiles, size_t count)
     size_t i;
 
     for (i = 0; i < count; i++) {
+        size_t k;
+
+        /*
+         * Rotating blobs: fake_blobs[0] aliases fake_payload, so it is freed
+         * once, through fake_payload below.  The rest would otherwise leak
+         * (up to 3 x RV_MAX_FAKE_PAYLOAD per profile on every reload).
+         */
+        for (k = 0; k < sizeof(profiles[i].fake_blobs) /
+                            sizeof(profiles[i].fake_blobs[0]); k++) {
+            if (profiles[i].fake_blobs[k] != NULL &&
+                profiles[i].fake_blobs[k] != profiles[i].fake_payload) {
+                free(profiles[i].fake_blobs[k]);
+            }
+            profiles[i].fake_blobs[k] = NULL;
+            profiles[i].fake_blob_lens[k] = 0;
+        }
+        profiles[i].fake_blob_count = 0;
         free(profiles[i].fake_payload);
         profiles[i].fake_payload = NULL;
         profiles[i].fake_payload_len = 0;
@@ -1036,6 +1053,12 @@ int compile_one_profile(rv_engine *engine, const rv_config *cfg,
                       src->name);
             return -1;
         }
+    }
+    if (profile_bool_strict(cfg, src->name, "fake_tls_rnd", 0,
+                            &profile->fake_tls_rnd) < 0 ||
+        profile_bool_strict(cfg, src->name, "fake_tls_dupsid", 0,
+                            &profile->fake_tls_dupsid) < 0) {
+        return -1;
     }
     if (profile_int_strict(cfg, src->name, "seqovl_fake", 0, 10, 0, 65535,
                            &profile->seqovl_fake) < 0 ||

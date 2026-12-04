@@ -9,7 +9,8 @@ int send_oob_client_hello(rv_engine *engine,
                                  const uint8_t *frame, size_t frame_len,
                                  const rv_packet *pkt, const rv_tls_info *tls)
 {
-    uint8_t oob[RV_MAX_FAKE_PAYLOAD];
+    /* Single-threaded engine: keep this off the packet-path stack. */
+    static uint8_t oob[RV_MAX_FAKE_PAYLOAD];
     int oob_len;
     size_t urgent;
 

@@ -174,6 +174,8 @@ typedef struct rv_compiled_profile {
     int fake_ts_offset;        /* TCP timestamp delta in ms (usually <0) */
     int ip_id_zero;            /* set IPv4 id = 0 on fakes (zapret ip_id=zero) */
     int seqovl_pattern_fake;   /* seqovl pattern: use fake payload bytes */
+    int fake_tls_rnd;          /* randomise the fake ClientHello random     */
+    int fake_tls_dupsid;       /* rewrite the fake session id               */
     /* Ordered pipeline: indices of the compiled profiles to run in sequence
      * on the same packet.  Empty = ordinary single-strategy profile. */
     int step_idx[RV_MAX_STEPS];
@@ -448,6 +450,10 @@ int send_oob_client_hello(rv_engine *engine,
                                  const rv_compiled_profile *profile,
                                  const uint8_t *frame, size_t frame_len,
                                  const rv_packet *pkt, const rv_tls_info *tls);
+
+/* TLS helpers shared by the fake builders. */
+int rv_tls_is_client_hello(const uint8_t *data, size_t len);
+int rv_tls_mod_fake(uint8_t *data, size_t len, int rnd, int dupsid);
 int send_udp_fakes(rv_engine *engine,
                           const rv_compiled_profile *profile,
                           const uint8_t *frame, size_t frame_len,

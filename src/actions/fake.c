@@ -227,7 +227,17 @@ size_t build_fake_payload(const rv_compiled_profile *profile, int index,
                      info.sni_len);
             return 0;
         }
-        return (size_t)replaced;
+        {
+            size_t n = (size_t)replaced;
+
+            if (profile->fake_len > 0 && (size_t)profile->fake_len < n) {
+                n = (size_t)profile->fake_len;
+            }
+            if (n > out_size) {
+                n = out_size;
+            }
+            return n;
+        }
     }
 
     if (profile->fake_payload_from_file && profile->fake_payload_len > 0) {
@@ -273,6 +283,37 @@ size_t build_fake_payload(const rv_compiled_profile *profile, int index,
                     LOG_DEBUG("profile '%s': fake_sni applied in-place "
                               "(partial ClientHello record, %zu bytes)",
                               profile->name, real_len);
+                }
+            }
+            if (replaced < 0 && profile->fake_sni_rotate) {
+                /*
+                 * The captured record is incomplete (ClientHello spans
+                 * several segments), so only a same-length substitution is
+                 * possible.  Try the rotation list for a candidate with the
+                 * exact length of the real SNI.
+                 */
+                rv_tls_info info;
+                size_t cand_i;
+
+                memset(&info, 0, sizeof(info));
+                if (rv_tls_parse_client_hello(real, real_len, &info) == 1 &&
+                    info.has_sni && info.sni_len > 0) {
+                    for (cand_i = 0; cand_i < RV_FAKE_SNI_ROTATION_COUNT;
+                         cand_i++) {
+                        const char *candidate = rotation_sni(cand_i);
+
+                        if (candidate != NULL &&
+                            strlen(candidate) == (size_t)info.sni_len) {
+                            replaced = rv_tls_replace_sni_inplace(
+                                real, real_len, candidate, out, out_size);
+                            if (replaced >= 0) {
+                                LOG_DEBUG("profile '%s': fake_sni rotation "
+                                          "picked equal-length '%s'",
+                                          profile->name, candidate);
+                                break;
+                            }
+                        }
+                    }
                 }
             }
             if (replaced < 0) {
@@ -541,9 +582,8 @@ static int load_one_blob(rv_engine *engine, rv_compiled_profile *profile,
     }
     len = fread(data, 1, RV_MAX_FAKE_PAYLOAD, fp);
     fclose(fp);
-    if (len > RV_MAX_WIRE_FAKE) {
-        len = RV_MAX_WIRE_FAKE; /* keep the frame within the path MTU */
-    }
+    /* The payload is kept intact: shortening a TLS record breaks its length
+     * fields.  send_one_tcp_fake() skips records that do not fit one MSS. */
     if (len == 0) {
         free(data);
         return -1;
@@ -551,6 +591,28 @@ static int load_one_blob(rv_engine *engine, rv_compiled_profile *profile,
     *out = data;
     *out_len = len;
     return 0;
+}
+
+
+/* Release everything a profile may have loaded as fake payload. */
+static void drop_fake_payloads(rv_compiled_profile *profile)
+{
+    size_t k;
+
+    for (k = 0; k < sizeof(profile->fake_blobs) /
+                        sizeof(profile->fake_blobs[0]); k++) {
+        if (profile->fake_blobs[k] != NULL &&
+            profile->fake_blobs[k] != profile->fake_payload) {
+            free(profile->fake_blobs[k]);
+        }
+        profile->fake_blobs[k] = NULL;
+        profile->fake_blob_lens[k] = 0;
+    }
+    profile->fake_blob_count = 0;
+    free(profile->fake_payload);
+    profile->fake_payload = NULL;
+    profile->fake_payload_len = 0;
+    profile->fake_payload_from_file = 0;
 }
 
 void load_fake_payload(rv_engine *engine, rv_compiled_profile *profile,
@@ -562,6 +624,7 @@ void load_fake_payload(rv_engine *engine, rv_compiled_profile *profile,
     size_t length;
     int n;
 
+    drop_fake_payloads(profile);
     if (configured_path != NULL && strchr(configured_path, ',') != NULL) {
         char list[RV_MAX_PATH];
         char *save = NULL;
@@ -634,10 +697,10 @@ void load_fake_payload(rv_engine *engine, rv_compiled_profile *profile,
         return;
     }
     length = fread(data, 1, RV_MAX_FAKE_PAYLOAD, fp);
-    if (length > RV_MAX_WIRE_FAKE) {
-        LOG_WARN("profile %s: fake payload truncated to %d bytes to fit the path MTU",
-                 profile->name, RV_MAX_WIRE_FAKE);
-        length = RV_MAX_WIRE_FAKE;
+    if (length > RV_MAX_WIRE_FAKE &&
+        !rv_tls_is_client_hello(data, length)) {
+        LOG_WARN("profile %s: fake payload is %zu bytes; single-packet "
+                 "fakes will be truncated", profile->name, length);
     }
     if (ferror(fp)) {
         LOG_WARN("profile '%s': error reading fake_payload '%s'",
@@ -696,7 +759,12 @@ int send_one_tcp_fake(rv_engine *engine,
                              const uint8_t *frame, size_t frame_len,
                              const rv_packet *pkt, int index)
 {
-    uint8_t fake_copy[RV_MAX_FAKE_PAYLOAD];
+    /*
+     * The engine is single-threaded (NFQUEUE callback and service tick run
+     * in one thread), so a static scratch buffer is safe and keeps ~4 KiB of
+     * stack out of the packet path.
+     */
+    static uint8_t fake_copy[RV_MAX_FAKE_PAYLOAD];
     size_t max_payload = tcp_max_payload(engine, pkt);
     size_t fake_len = build_fake_payload(profile, index,
                                          frame + pkt->payload_off,
@@ -710,7 +778,25 @@ int send_one_tcp_fake(rv_engine *engine,
     if (fake_len == 0) {
         return 0; /* fake skipped (e.g. SNI cannot be replaced) */
     }
+    if (profile->fake_tls_rnd || profile->fake_tls_dupsid) {
+        (void)rv_tls_mod_fake(fake_copy, fake_len, profile->fake_tls_rnd,
+                              profile->fake_tls_dupsid);
+    }
+    /*
+     * Never truncate a TLS record: the declared length would no longer match
+     * the payload and the DPI sees a malformed handshake.  Skip instead.
+     */
     if (fake_len > max_payload) {
+        if (rv_tls_is_client_hello(fake_copy, fake_len)) {
+            static unsigned warned;
+
+            if ((warned++ % 64u) == 0u) {
+                LOG_WARN("profile '%s': fake ClientHello (%zu bytes) does "
+                         "not fit the %zu-byte MSS; fake skipped",
+                         profile->name, fake_len, max_payload);
+            }
+            return 0;
+        }
         fake_len = max_payload;
     }
     if (profile->fake_md5sig && fake_len + 20 > max_payload) {
@@ -752,14 +838,38 @@ int send_one_tcp_fake(rv_engine *engine,
     return 1;
 }
 
+
+/* Clamp the number of fakes to what still fits into the current TX batch. */
+static int fakes_budget(rv_engine *engine, int want, const char *name)
+{
+    int avail = (int)RV_MAX_TX_BATCH - (int)engine->tx_count;
+
+    if (avail < 0) {
+        avail = 0;
+    }
+    if (want > avail) {
+        static unsigned warned;
+
+        if ((warned++ % 64u) == 0u) {
+            LOG_WARN("profile '%s': fake_count %d exceeds the TX batch "
+                     "(%d slots free); sending %d",
+                     name, want, avail, avail);
+        }
+        return avail;
+    }
+    return want;
+}
+
 int send_tcp_fakes(rv_engine *engine,
                           const rv_compiled_profile *profile,
                           const uint8_t *frame, size_t frame_len,
                           const rv_packet *pkt)
 {
     int i;
+    int fakes;
 
-    for (i = 0; i < profile->fake_count; i++) {
+    fakes = fakes_budget(engine, profile->fake_count, profile->name);
+    for (i = 0; i < fakes; i++) {
         if (send_one_tcp_fake(engine, profile, frame, frame_len, pkt,
                               i) < 0) {
             return -1;
@@ -814,6 +924,7 @@ int send_fakedsplit(rv_engine *engine,
         return emit_tcp_plan(engine, &plan, 1, plan.count, frame, frame_len,
                              pkt);
     case RV_FAKE_ORDER_INTERLEAVE:
+        fakes = fakes_budget(engine, fakes, profile->name);
         for (i = 0; i < (int)plan.count; i++) {
             if (i < fakes &&
                 send_one_tcp_fake(engine, profile, frame, frame_len, pkt,

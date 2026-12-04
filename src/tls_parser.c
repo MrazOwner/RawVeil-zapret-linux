@@ -76,6 +76,46 @@ static void put_be24(uint8_t *p, size_t value)
     p[2] = (uint8_t)(value & 0xffu);
 }
 
+
+int rv_tls_is_client_hello(const uint8_t *data, size_t len)
+{
+    return data != NULL && len >= 6 && data[0] == 0x16 && data[1] == 0x03 &&
+           data[5] == 0x01;
+}
+
+/*
+ * Lightweight "tls_mod": rnd rewrites the 32-byte ClientHello random so every
+ * fake looks like a different session, dupsid rewrites the session id.  Both
+ * only change content, never lengths, so no length field has to be adjusted.
+ */
+int rv_tls_mod_fake(uint8_t *data, size_t len, int rnd, int dupsid)
+{
+    static uint32_t seed = 0x9e3779b9u;
+    size_t pos;
+    size_t sid_len;
+
+    if (!rv_tls_is_client_hello(data, len)) {
+        return -1;
+    }
+    if (rnd && len >= 43) {
+        for (pos = 11; pos < 43; pos++) {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            data[pos] = (uint8_t)(seed >> 24);
+        }
+    }
+    if (dupsid && len > 43) {
+        sid_len = data[43];
+        if (sid_len > 0 && 44 + sid_len <= len) {
+            for (pos = 0; pos < sid_len; pos++) {
+                data[44 + pos] = (uint8_t)(0xa0u + (pos & 0x0fu));
+            }
+        }
+    }
+    return 0;
+}
+
 int rv_tls_replace_sni(const uint8_t *data, size_t len,
                        const char *new_sni,
                        uint8_t *out, size_t outsz)

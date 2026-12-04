@@ -76,22 +76,35 @@ static int quic_hkdf_expand_label(const uint8_t *secret, size_t secret_len,
                                   const char *label, uint8_t *out,
                                   size_t out_len)
 {
-    uint8_t info[64];
+    uint8_t info[80];
     uint8_t digest[32];
+    char full_label[48];
     size_t pos = 0;
     unsigned int hlen = 0;
-    size_t label_len = strlen(label);
+    int n;
+    size_t label_len;
 
-    if (label_len > 32 || out_len > sizeof(digest) ||
-        2 + 1 + label_len + 1 > sizeof(info)) {
+    /*
+     * RFC 8446 7.1: HkdfLabel.label is "tls13 " + Label, and the HKDF-Expand
+     * step appends the block counter (0x01) after the info string.  Omitting
+     * either of them yields keys that do not match RFC 9001 Appendix A.
+     */
+    n = snprintf(full_label, sizeof(full_label), "tls13 %s", label);
+    if (n < 0 || (size_t)n >= sizeof(full_label)) {
+        return -1;
+    }
+    label_len = (size_t)n;
+    if (label_len > 255 || out_len > sizeof(digest) ||
+        2 + 1 + label_len + 1 + 1 > sizeof(info)) {
         return -1;
     }
     info[pos++] = (uint8_t)(out_len >> 8);
     info[pos++] = (uint8_t)out_len;
     info[pos++] = (uint8_t)label_len;
-    memcpy(info + pos, label, label_len);
+    memcpy(info + pos, full_label, label_len);
     pos += label_len;
-    info[pos++] = 0;
+    info[pos++] = 0; /* empty context */
+    info[pos++] = 1; /* HKDF-Expand block counter */
     if (HMAC(EVP_sha256(), secret, (int)secret_len, info, pos,
              digest, &hlen) == NULL || hlen < out_len) {
         return -1;
@@ -559,7 +572,9 @@ int rv_quic_initial_encode_crypto(const uint8_t *dcid, size_t dcid_len,
 {
     rv_quic_initial info;
 
-    if (dcid == NULL || dcid_len == 0 || dcid_len > RV_QUIC_MAX_CID ||
+    /* RFC 9001 5.2: the client's first Initial carries a DCID of >= 8 bytes. */
+    if (dcid == NULL || dcid_len < RV_QUIC_MIN_CLIENT_DCID ||
+        dcid_len > RV_QUIC_MAX_CID ||
         crypto == NULL || crypto_len == 0) {
         return -1;
     }
@@ -729,6 +744,13 @@ size_t rv_quic_build_version_negotiation(const uint8_t *dcid, size_t dcid_len,
     memcpy(out + n, versions, sizeof(versions));
     n += sizeof(versions);
     return n;
+}
+
+int rv_quic_test_initial_keys(const uint8_t *dcid, size_t dcid_len,
+                              uint32_t version, uint8_t key[16],
+                              uint8_t iv[12], uint8_t hp[16])
+{
+    return quic_initial_keys(dcid, dcid_len, version, key, iv, hp);
 }
 
 size_t rv_quic_build_vn_no_support(const uint8_t *dcid, size_t dcid_len,

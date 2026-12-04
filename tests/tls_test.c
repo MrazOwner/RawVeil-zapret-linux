@@ -83,6 +83,10 @@ static size_t build_client_hello(uint8_t *buf, size_t bufsz,
     return end;
 }
 
+/* Declared here to keep this test independent of the internal header. */
+int rv_tls_is_client_hello(const uint8_t *data, size_t len);
+int rv_tls_mod_fake(uint8_t *data, size_t len, int rnd, int dupsid);
+
 static int failures;
 
 static void check(int condition, const char *name)
@@ -313,6 +317,37 @@ int main(void)
         printf("%d TLS test(s) failed\n", failures);
         return 1;
     }
+    {
+        /* fake tls_mod: rnd + dupsid, lengths untouched */
+        uint8_t ch[96];
+        uint8_t before[96];
+
+        memset(ch, 0, sizeof(ch));
+        ch[0] = 0x16;
+        ch[1] = 0x03;
+        ch[2] = 0x01;
+        ch[3] = 0x00;
+        ch[4] = 88;
+        ch[5] = 0x01;
+        ch[43] = 8; /* session id length */
+        memcpy(before, ch, sizeof(ch));
+        check(rv_tls_is_client_hello(ch, sizeof(ch)) == 1,
+              "tls_mod: recognises ClientHello");
+        check(rv_tls_mod_fake(ch, sizeof(ch), 1, 0) == 0,
+              "tls_mod: rnd applied");
+        check(memcmp(ch + 11, before + 11, 32) != 0,
+              "tls_mod: random field changed");
+        check(ch[0] == 0x16 && ch[4] == 88 && ch[43] == 8,
+              "tls_mod: lengths untouched by rnd");
+        check(rv_tls_mod_fake(ch, sizeof(ch), 0, 1) == 0,
+              "tls_mod: dupsid applied");
+        check(ch[44] == 0xa0 && ch[51] == 0xa7,
+              "tls_mod: session id rewritten in place");
+        ch[0] = 0x17;
+        check(rv_tls_mod_fake(ch, sizeof(ch), 1, 1) == -1,
+              "tls_mod: non-ClientHello rejected");
+    }
+
     printf("all TLS tests passed\n");
     return 0;
 }

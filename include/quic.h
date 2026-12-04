@@ -7,6 +7,7 @@
 #define RV_QUIC_VERSION_1 0x00000001u
 #define RV_QUIC_VERSION_2 0x6b3343cfu
 #define RV_QUIC_MAX_CID 20u
+#define RV_QUIC_MIN_CLIENT_DCID 8
 
 /*
  * QUIC header parser plus RFC 9001 Initial crypto-split helpers.  The light
@@ -52,6 +53,11 @@ typedef struct rv_quic_info {
  */
 /* Builds an RFC 9000 version negotiation packet (version 0, version list).
  * Returns the packet length, or 0 when the output buffer is too small. */
+/* Exposed for tests: derive the Initial key schedule (RFC 9001 5.2). */
+int rv_quic_test_initial_keys(const uint8_t *dcid, size_t dcid_len,
+                              uint32_t version, uint8_t key[16],
+                              uint8_t iv[12], uint8_t hp[16]);
+
 size_t rv_quic_build_version_negotiation(const uint8_t *dcid, size_t dcid_len,
                                          const uint8_t *scid, size_t scid_len,
                                          uint8_t *out, size_t out_size);
