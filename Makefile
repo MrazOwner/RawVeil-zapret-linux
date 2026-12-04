@@ -322,3 +322,25 @@ $(BUILD)/rv-tui: src/tui/main.c src/tui/screen.c src/tui/screen.h | $(BUILD)
 
 # The dashboard is part of the normal build so it can never be stale.
 all: $(BUILD)/rv-tui
+
+# ---------------------------------------------------------------------------
+# Memory-safety harnesses (no runtime code changes).
+#
+#   make test-asan   - rebuild every test with ASan+UBSan and run the suite
+#   make fuzz-net    - fuzz builders and byte parsers under ASan+UBSan
+# ---------------------------------------------------------------------------
+SAN_FLAGS := -O1 -g -pthread -fsanitize=address,undefined -fno-omit-frame-pointer
+
+test-asan:
+	$(MAKE) -j1 BUILD=build-asan \
+	    CFLAGS="-std=c11 -Wall -Wextra $(SAN_FLAGS)" \
+	    LDFLAGS="-fsanitize=address,undefined -Wl,--no-keep-memory" \
+	    test
+
+fuzz-net:
+	mkdir -p $(BUILD)
+	$(CC) $(CPPFLAGS) -std=c11 -Wall -Wextra $(SAN_FLAGS) \
+	    -o $(BUILD)/fuzz_net_test tests/fuzz_net_test.c \
+	    src/netbuild.c src/tls_parser.c src/quic.c src/packet.c src/log.c \
+	    $(LDLIBS) -fsanitize=address,undefined
+	$(abspath $(BUILD))/fuzz_net_test 50000

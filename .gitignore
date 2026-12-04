@@ -4,3 +4,4 @@
 *.d
 __pycache__/
 *.pyc
+build-asan/
