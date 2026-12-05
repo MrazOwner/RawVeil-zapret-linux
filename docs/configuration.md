@@ -572,8 +572,8 @@ sni = youtube.com, www.youtube.com, m.youtube.com, youtu.be
 profile = youtube_web_case
 ```
 
-Готовый файл — `etc/presets/youtube-case.conf` (копия `best.conf` + этот
-профиль/маршрут). `best.conf` по умолчанию `sni_mangle` **не включает**.
+Готового файла с `sni_mangle` в репозитории нет: добавьте этот профиль/маршрут
+в свой конфиг. `best.conf` по умолчанию `sni_mangle` **не включает**.
 
 **TCP/IP-фрагментация (экспериментально):**
 
@@ -596,7 +596,7 @@ sni = soundcloud.com, *.googlevideo.com, youtube.com
 profile = tls_ipfrag
 ```
 
-Готовый файл — `etc/presets/tls-ipfrag-test.conf`. Стратегия режет
+Пример есть в `etc/presets/tls-ipfrag-fast.conf`. Стратегия режет
 TCP-сегмент с ClientHello на IP-фрагменты; сервер собирает его обратно.
 Это не замена split/fake: если DPI умеет IP-reassembly или сеть/NAT режет
 фрагменты, эффекта не будет. Всегда имейте fallback `on_timeout=bypass`.
@@ -659,11 +659,8 @@ done
 
 ```sh
 sudo systemctl stop rawveil-host
-sudo ./build/rawveil on --foreground --config etc/presets/youtube-case.conf --log-level debug
+sudo ./build/rawveil on --foreground --config <ваш-конфиг-с-sni_mangle> --log-level debug
 # в другом терминале:
 curl -v https://www.youtube.com/ -o /dev/null
 # в логе демона: "SNI case-mangled to ..."
 ```
-
-Либо скопировать `youtube-case.conf` в `/etc/rawveil/rawveil.conf`,
-перезапустить сервис и смотреть `journalctl -u rawveil-host -f | grep case-mangled`.
