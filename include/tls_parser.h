@@ -71,4 +71,14 @@ int rv_tls_replace_sni_inplace(const uint8_t *data, size_t len,
 int rv_tls_insert_oob(const uint8_t *data, size_t len,
                       uint8_t byte, uint8_t *out, size_t outsz);
 
+/*
+ * Opt-in DPI evasion: randomly toggle the ASCII letter case of the SNI
+ * host_name in-place (same length, only [A-Za-z] bytes; at least one change).
+ * The transformation is deterministic for a given seed, so a retransmitted
+ * ClientHello looks identical.  Returns 0 on success, -1 when the input is not
+ * a ClientHello with an in-bounds SNI or it contains no ASCII letters.
+ */
+int rv_tls_mangle_sni_case(uint8_t *data, size_t len,
+                           const rv_tls_info *tls, uint32_t seed);
+
 #endif /* RV_TLS_PARSER_H */

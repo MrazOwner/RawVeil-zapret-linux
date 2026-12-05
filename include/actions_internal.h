@@ -179,6 +179,7 @@ typedef struct rv_compiled_profile {
     int seqovl_pattern_fake;   /* seqovl pattern: use fake payload bytes */
     int fake_tls_rnd;          /* randomise the fake ClientHello random     */
     int fake_tls_dupsid;       /* rewrite the fake session id               */
+    int sni_mangle_case;       /* opt-in: toggle SNI letter case (same len) */
     /* Ordered pipeline: indices of the compiled profiles to run in sequence
      * on the same packet.  Empty = ordinary single-strategy profile. */
     int step_idx[RV_MAX_STEPS];

@@ -1065,6 +1065,16 @@ int compile_one_profile(rv_engine *engine, const rv_config *cfg,
                             &profile->fake_tls_dupsid) < 0) {
         return -1;
     }
+    value = profile_str(cfg, src->name, "sni_mangle", "off");
+    if (*value == '\0' || strcasecmp(value, "off") == 0) {
+        profile->sni_mangle_case = 0;
+    } else if (strcasecmp(value, "case") == 0) {
+        profile->sni_mangle_case = 1;
+    } else {
+        LOG_ERROR("profile '%s': sni_mangle must be off|case (got '%s')",
+                  src->name, value);
+        return -1;
+    }
     if (profile_int_strict(cfg, src->name, "seqovl_fake", 0, 10, 0, 65535,
                            &profile->seqovl_fake) < 0 ||
         profile_int_strict(cfg, src->name, "fake_quic_repeats", 0, 10,
@@ -2592,6 +2602,30 @@ void format_ip(int family, const uint8_t *addr,
     }
 }
 
+/*
+ * Stable per-flow seed for SNI case mangle: a retransmitted ClientHello of the
+ * same flow must look identical, while different flows should get different
+ * case patterns.  FNV-1a over the flow key, mixed with the engine's padding
+ * seed (both are process-local, so this never leaks across runs).
+ */
+static uint32_t flow_mangle_seed(const rv_flow_key *key, uint32_t pad_seed)
+{
+    uint32_t h = 2166136261u;
+    size_t i;
+
+    h = (h ^ (uint32_t)key->family) * 16777619u;
+    h = (h ^ (uint32_t)key->proto) * 16777619u;
+    h = (h ^ (uint32_t)key->sport) * 16777619u;
+    h = (h ^ (uint32_t)key->dport) * 16777619u;
+    for (i = 0; i < sizeof(key->src); i++) {
+        h = (h ^ key->src[i]) * 16777619u;
+    }
+    for (i = 0; i < sizeof(key->dst); i++) {
+        h = (h ^ key->dst[i]) * 16777619u;
+    }
+    return h ^ pad_seed;
+}
+
 int apply_tcp_strategy(rv_engine *engine, rv_compiled_profile *profile,
                               const rv_flow_key *key, rv_tracker_view *view,
                               const uint8_t *frame, size_t frame_len,
@@ -2633,6 +2667,34 @@ int apply_tcp_strategy(rv_engine *engine, rv_compiled_profile *profile,
     target = is_tls && (profile->l7_any ||
                         (profile->l7_mask & RV_L7_TLS) != 0);
     engine->tx_jitter_us = (unsigned)profile->split_jitter_us;
+
+    /*
+     * Opt-in SNI case randomization (sni_mangle = case).  This is decided
+     * after profile matching/tracking (which must keep seeing the real SNI)
+     * and before any fake/split action, so every action below operates on the
+     * same case-mangled ClientHello.  Same length, so TCP sequence numbers
+     * and TLS length fields are untouched.  Only a complete, parsed ClientHello
+     * with an SNI in-bounds is mangled.
+     */
+    if (profile->sni_mangle_case && target && tls_rc == 1 && tls.has_sni &&
+        pkt->payload_off <= frame_len &&
+        pkt->payload_len <= frame_len - pkt->payload_off &&
+        frame_len <= sizeof(work_frame)) {
+        uint32_t seed = flow_mangle_seed(key, engine->pad_seed);
+
+        memcpy(work_frame, frame, frame_len);
+        if (rv_tls_mangle_sni_case(work_frame + pkt->payload_off,
+                                   pkt->payload_len, &tls, seed) == 0) {
+            work_pkt = *pkt;
+            frame = work_frame;
+            payload = frame + work_pkt.payload_off;
+            pkt = &work_pkt;
+            memset(&tls, 0, sizeof(tls));
+            (void)rv_tls_parse_client_hello(payload, pkt->payload_len, &tls);
+            LOG_DEBUG("profile '%s': SNI case-mangled to '%s' (seed=%08x)",
+                      profile->name, tls.has_sni ? tls.sni : "?", seed);
+        }
+    }
 
     if (target && !view->handled) {
         if (send_tcb_decoys(engine, profile, frame, frame_len, pkt) < 0) {

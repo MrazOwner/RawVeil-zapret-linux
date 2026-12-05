@@ -547,6 +547,57 @@ int rv_tls_replace_sni_inplace(const uint8_t *data, size_t len,
     return (int)len;
 }
 
+int rv_tls_mangle_sni_case(uint8_t *data, size_t len,
+                           const rv_tls_info *tls, uint32_t seed)
+{
+    uint8_t *sni;
+    uint32_t state;
+    size_t i;
+    int changed = 0;
+
+    if (data == NULL || tls == NULL || !tls->has_sni ||
+        tls->sni_len == 0 || tls->sni_offset > len ||
+        tls->sni_len > len - tls->sni_offset) {
+        return -1;
+    }
+    sni = data + tls->sni_offset;
+    /* xorshift32: deterministic per (seed), different flows get different
+     * patterns through engine-side hashing of the flow key. */
+    state = seed != 0 ? seed : 0x9e3779b9u;
+    for (i = 0; i < tls->sni_len; i++) {
+        uint8_t c = sni[i];
+
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            if ((state & 1u) != 0) {
+                sni[i] = (uint8_t)(c ^ 0x20u);
+                changed = 1;
+            }
+        }
+    }
+    if (!changed) {
+        /* At least one change is mandatory for the evasion to have any
+         * effect: force the first ASCII letter to the opposite case. */
+        for (i = 0; i < tls->sni_len; i++) {
+            uint8_t c = sni[i];
+
+            if (c >= 'a' && c <= 'z') {
+                sni[i] = (uint8_t)(c - ('a' - 'A'));
+                changed = 1;
+                break;
+            }
+            if (c >= 'A' && c <= 'Z') {
+                sni[i] = (uint8_t)(c + ('a' - 'A'));
+                changed = 1;
+                break;
+            }
+        }
+    }
+    return changed ? 0 : -1;
+}
+
 int rv_tls_parse_client_hello(const uint8_t *data, size_t len,
                               rv_tls_info *info)
 {

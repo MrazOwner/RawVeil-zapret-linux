@@ -1,3 +1,4 @@
+#include "actions_internal.h"
 #include "config.h"
 #include "packet.h"
 #include "strategies.h"
@@ -442,6 +443,119 @@ int main(void)
               "only fakes were injected for the oversized original");
         check(after.resent_frames == before.resent_frames,
               "oversized UDP original was not rebuilt");
+    }
+
+    check(find_profile_by_name(engine, "sni_case") != NULL &&
+              find_profile_by_name(engine, "sni_case")->sni_mangle_case == 1,
+          "config: sni_mangle=case sets the profile flag");
+
+    {
+        /* The mangled ClientHello must actually be what gets emitted, with
+         * the same length and only the SNI letter case changed. */
+        rv_compiled_profile *casep =
+            find_profile_by_name(engine, "sni_case");
+        rv_flow_key mkey;
+        rv_tracker_view mview;
+        rv_tls_info before_tls;
+        rv_tls_info emitted_tls;
+        uint8_t orig_payload[512];
+        size_t orig_len;
+
+        hello_len = build_client_hello(hello, sizeof(hello), "mangle.test");
+        frame_len = make_tcp_frame(frame, 443, hello, hello_len, 9100, 9200);
+        orig_len = hello_len;
+        memcpy(orig_payload, hello, orig_len);
+        check(rv_packet_parse(&pkt, frame, frame_len) == 1 &&
+                  rv_tls_parse_client_hello(hello, hello_len,
+                                            &before_tls) == 1 &&
+                  before_tls.has_sni,
+              "mangle engine: source ClientHello parses");
+        memset(&mview, 0, sizeof(mview));
+        mview.profile_index = -1;
+        fill_flow_key(&mkey, &pkt);
+        engine->tx_count = 0;
+        check(casep != NULL &&
+                  apply_tcp_strategy(engine, casep, &mkey, &mview, frame,
+                                     frame_len, &pkt) == 1 &&
+                  engine->tx_count > 0,
+              "mangle engine: strategy emits a frame");
+        if (engine->tx_count > 0) {
+            const uint8_t *f = engine->tx_frames[0].data;
+            size_t flen = engine->tx_frames[0].len;
+            size_t poff = pkt.l3_hdr_len + pkt.l4_hdr_len;
+
+            check(flen == poff + orig_len &&
+                      rv_tls_parse_client_hello(f + poff, orig_len,
+                                                &emitted_tls) == 1 &&
+                      emitted_tls.has_sni &&
+                      strcasecmp(emitted_tls.sni, "mangle.test") == 0 &&
+                      memcmp(f + poff, orig_payload, orig_len) != 0,
+                  "mangle engine: emitted ClientHello is case-mangled");
+        }
+        engine->tx_count = 0;
+    }
+
+    /*
+     * Unknown sni_mangle values must be rejected at engine compile time, and
+     * the opt-in youtube-case preset must load/compile offline and route
+     * youtube.com to the case-mangled profile.
+     */
+    {
+        static const char bad_path[] =
+            "/tmp/rawveil-engine-test-bad-sni-mangle.conf";
+        rv_config bad;
+        rv_config ycfg;
+        rv_engine *yeng;
+        FILE *fp;
+        char yerr[256];
+
+        fp = fopen(bad_path, "w");
+        if (fp != NULL) {
+            (void)fputs("[global]\ninterface = lo\n"
+                        "[profile.bad]\nenabled = true\n"
+                        "filter_proto = tcp\nfilter_ports = 443\n"
+                        "filter_l7 = tls\nstrategy = none\n"
+                        "sni_mangle = bogus\n", fp);
+            fclose(fp);
+        }
+        rv_config_defaults(&bad);
+        check(rv_config_load(&bad, bad_path, 1) == 0,
+              "config: sni_mangle bogus loads (engine must reject)");
+        check(rv_engine_create_offline(&bad, ".", yerr,
+                                       sizeof(yerr)) == NULL,
+              "config: unknown sni_mangle rejected by engine");
+        rv_config_free(&bad);
+        (void)remove(bad_path);
+
+        rv_config_defaults(&ycfg);
+        check(rv_config_load(&ycfg, "etc/presets/youtube-case.conf", 1) == 0 &&
+                  rv_config_validate(&ycfg) == 0,
+              "youtube-case.conf: loads/validates offline");
+        yeng = rv_engine_create_offline(&ycfg, "etc/presets", yerr,
+                                        sizeof(yerr));
+        check(yeng != NULL, "youtube-case.conf: offline engine compiles");
+        if (yeng != NULL) {
+            rv_compiled_profile *casep =
+                find_profile_by_name(yeng, "youtube_web_case");
+
+            check(casep != NULL && casep->sni_mangle_case == 1,
+                  "youtube-case.conf: youtube_web_case has sni_mangle=case");
+            hello_len = build_client_hello(hello, sizeof(hello),
+                                           "www.youtube.com");
+            frame_len = make_tcp_frame(frame, 443, hello, hello_len,
+                                       9000, 9100);
+            if (rv_packet_parse(&pkt, frame, frame_len) == 1) {
+                int l7 = (int)detect_packet_l7(&pkt, frame, NULL, 0);
+
+                check(find_profile(yeng, &pkt, NULL, (unsigned)l7,
+                                   "www.youtube.com") == casep,
+                      "youtube-case.conf: route picks youtube_web_case");
+            } else {
+                check(0, "youtube-case.conf: route test frame parses");
+            }
+            rv_engine_destroy(yeng);
+        }
+        rv_config_free(&ycfg);
     }
 
     rv_engine_destroy(engine);

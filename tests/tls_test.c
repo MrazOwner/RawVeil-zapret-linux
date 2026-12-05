@@ -3,6 +3,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 static void put16(uint8_t *p, uint16_t v)
 {
@@ -117,6 +118,75 @@ int main(void)
                  info.sni_len) == 0, "SNI offset/length");
     check(rv_l7_tls_clienthello_start(hello, len) == 1,
           "ClientHello start detection");
+
+    {
+        /* Opt-in SNI case randomization: same length, only ASCII letters of
+         * the host_name change, deterministic per seed, still parses as the
+         * same host case-insensitively. */
+        uint8_t mangled[512];
+        uint8_t again[512];
+        uint8_t other_seed[512];
+        uint8_t no_sni[512];
+        rv_tls_info mi;
+        rv_tls_info plain;
+        size_t i;
+        size_t no_sni_len;
+        int changed = 0;
+        int outside_ok = 1;
+        int letters_ok = 1;
+
+        check(rv_tls_parse_client_hello(hello, len, &plain) == 1 &&
+                  plain.has_sni,
+              "mangle: source ClientHello has SNI");
+        memcpy(mangled, hello, len);
+        check(rv_tls_mangle_sni_case(mangled, len, &plain, 1) == 0,
+              "mangle: applies with seed 1");
+        check(rv_tls_parse_client_hello(mangled, len, &mi) == 1 &&
+                  mi.has_sni &&
+                  strcasecmp(mi.sni, "www.youtube.com") == 0,
+              "mangle: host unchanged case-insensitively");
+        check(mi.sni_offset == plain.sni_offset &&
+                  mi.sni_len == plain.sni_len,
+              "mangle: same SNI offset/length and frame length");
+        for (i = 0; i < len; i++) {
+            if (i < plain.sni_offset ||
+                i >= plain.sni_offset + plain.sni_len) {
+                if (mangled[i] != hello[i]) {
+                    outside_ok = 0;
+                }
+                continue;
+            }
+            if (mangled[i] != hello[i]) {
+                uint8_t a = mangled[i];
+                uint8_t b = hello[i];
+
+                changed = 1;
+                if (!(((a >= 'a' && a <= 'z') || (a >= 'A' && a <= 'Z')) &&
+                      ((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')) &&
+                      (a | 0x20u) == (b | 0x20u))) {
+                    letters_ok = 0;
+                }
+            }
+        }
+        check(outside_ok, "mangle: bytes outside the SNI unchanged");
+        check(changed, "mangle: at least one SNI letter changed");
+        check(letters_ok, "mangle: only ASCII letter case changed");
+        memcpy(again, hello, len);
+        (void)rv_tls_mangle_sni_case(again, len, &plain, 1);
+        check(memcmp(again, mangled, len) == 0,
+              "mangle: deterministic for the same seed");
+        memcpy(other_seed, hello, len);
+        (void)rv_tls_mangle_sni_case(other_seed, len, &plain, 2);
+        check(memcmp(other_seed, mangled, len) != 0,
+              "mangle: different seed gives a different case pattern");
+        no_sni_len = build_client_hello(no_sni, sizeof(no_sni),
+                                        "www.youtube.com", 0);
+        check(no_sni_len > 0 &&
+                  rv_tls_parse_client_hello(no_sni, no_sni_len, &plain) == 1 &&
+                  !plain.has_sni &&
+                  rv_tls_mangle_sni_case(no_sni, no_sni_len, &plain, 1) == -1,
+              "mangle: no SNI rejected");
+    }
 
     {
         /* A ServerHello starts exactly like a ClientHello except for the
