@@ -79,8 +79,11 @@ int build_tcp_plan(const rv_compiled_profile *profile, size_t split_pos,
         plan->logical[plan->count] = i;
         plan->count++;
     }
-    return 0;
-
+    /*
+     * seqovl prefix (zapret semantics): emit_tcp_plan() prepends these bytes
+     * to the first segment and shifts its seq back by ovl_len.  This used to
+     * sit after `return 0;` (dead code), so seqovl was silently disabled.
+     */
     plan->ovl_len = 0;
     plan->ovl_pat = NULL;
     plan->ovl_pat_len = 0;
@@ -92,6 +95,7 @@ int build_tcp_plan(const rv_compiled_profile *profile, size_t split_pos,
             plan->ovl_pat_len = profile->fake_payload_len;
         }
     }
+    return 0;
 }
 
 /* Emit plan segments [from, to); keeps PSH only on the final segment. */
@@ -134,7 +138,14 @@ int emit_tcp_plan(rv_engine *engine, const rv_tcp_plan *plan,
             if (plan->badseq_delta > 0 && k + 1 == to) {
                 seq -= plan->badseq_delta;
             }
-            if (k == from && plan->ovl_len > 0) {
+            /*
+             * The seqovl prefix belongs to the first segment of the whole
+             * payload, exactly once.  send_fakedsplit() emits the plan in
+             * pieces (BETWEEN and INTERLEAVE call with from > 0), so a bare
+             * k == from would prepend the prefix and shift seq for every
+             * partial continuation; require the start of the payload.
+             */
+            if (k == from && from == 0 && plan->ovl_len > 0) {
                 uint8_t tmp[2048];
                 size_t seg_len = plan->end[k] - plan->start[k];
                 size_t ovl = plan->ovl_len;
