@@ -8,6 +8,7 @@
  */
 #include "config.h"
 
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -15,6 +16,8 @@ int rv_capture_test_render_ruleset(const rv_config *cfg, int queue_num,
                                    int intercept_dns, int byte_cut,
                                    int clamp_mss, char *buf, size_t bufsz,
                                    char *err, size_t errlen);
+size_t rv_capture_test_snaplen(void);
+size_t rv_capture_test_buf_size(void);
 
 #define QUEUE_NUM 4242
 
@@ -108,6 +111,21 @@ int main(void)
           "render: byte-cutoff ruleset");
     check(strstr(buf, "tcp sport { 443 }") != NULL,
           "render: port-filtered reply rule present");
+    /* Byte cutoff must cover large Chrome/PQ ClientHellos; the old 2500 was
+     * exactly the value that excluded them from NFQUEUE. */
+    check(strstr(buf, "ct original bytes < 32768") != NULL,
+          "render: original byte cutoff is 32768");
+    check(strstr(buf, "ct original bytes < 2500") == NULL,
+          "render: old 2500 byte cutoff is gone");
+    check(strstr(buf, "ct reply bytes < 2000") != NULL,
+          "render: reply byte cutoff stays 2000");
+    check(rv_capture_test_snaplen() == 8192,
+          "capture: NFQUEUE snaplen is 8192");
+    check(rv_capture_test_buf_size() >= rv_capture_test_snaplen() + 1024,
+          "capture: NFQUEUE buffer has netlink headroom");
+    check(render(&cfg, 0, buf, sizeof(buf)) != NULL &&
+              strstr(buf, "ct original bytes") == NULL,
+          "render: fallback ruleset drops the byte cutoff");
     check_icmp_queued(&cfg, 1);
     check_icmp_queued(&cfg, 0);
     rv_config_free(&cfg);

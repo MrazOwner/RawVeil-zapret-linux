@@ -22,6 +22,7 @@
 
 #include "dns.h"
 #include "log.h"
+#include "l7.h"
 #include "packet.h"
 #include "strategies.h"
 
@@ -56,11 +57,13 @@
  * Snaplen sent to userspace.  Verdicts never rewrite the packet they were
  * handed: ACCEPT passes the original skb, and actions that need to send an
  * altered packet build a fresh one.  So truncating our *copy* costs nothing
- * functionally, while a 64 KiB snaplen forced the kernel to copy up to 64 KiB
- * per queued packet (a GSO super-packet) for every connection on the box.
- * One MSS plus headers is all the parser ever needs.
+ * functionally, but the copy must still hold a full Chrome ClientHello:
+ * a post-quantum ClientHello can span several KB / arrive as one GSO
+ * super-packet.  A 2 KiB snaplen cut it and the engine bypassed the flow as
+ * "truncated" (curl's classic ClientHello fit, modern Chrome's did not).
+ * 8 KiB keeps the per-packet copy bounded while covering every real hello.
  */
-#define RV_NFQ_SNAPLEN 2048
+#define RV_NFQ_SNAPLEN 8192
 #define RV_NFQ_BUF_SIZE (RV_NFQ_SNAPLEN + 0x1000)
 /*
  * How many packets of a connection take the slow path (kernel -> userspace ->
@@ -72,11 +75,14 @@
 #define RV_QUEUE_ORIGINAL_PACKETS 25
 #define RV_QUEUE_REPLY_PACKETS 4
 /*
- * Byte cutoff: a connection only needs the slow path while its first few
- * kilobytes are on the wire.  Without it a single 4 MB download burns the full
- * packet budget on 1.4 KB segments that we cannot do anything with anyway.
+ * Byte cutoff: a connection only needs the slow path while its early handshake
+ * bytes are on the wire.  The original 2500-byte limit dropped the whole flow
+ * before NFQUEUE when the first ClientHello was larger (Chrome's PQ hello is
+ * >2.5 KB, curl's is ~300 bytes), so the strategy never saw Chrome at all.
+ * 32 KB covers any realistic ClientHello; the packet-count limit above still
+ * bounds downloads.
  */
-#define RV_QUEUE_ORIGINAL_BYTES 2500
+#define RV_QUEUE_ORIGINAL_BYTES 32768
 #define RV_QUEUE_REPLY_BYTES 2000
 #define RV_TICK_MS 200
 /* External helpers (nft) must never hang start-up or shutdown. */
@@ -100,6 +106,8 @@ struct rv_capture {
     /* Synthetic Ethernet + L3 scratch shared by every queued packet. */
     uint8_t frame[RV_L3_MAX];
     size_t batch_count;
+    /* Rate-limited diagnostics for oversized TLS ClientHellos. */
+    uint64_t truncated_hellos;
 #ifdef RV_HAVE_NFQUEUE
     struct nfq_handle *h;
     struct nfq_q_handle *qh;
@@ -796,6 +804,33 @@ static rv_verdict capture_process(rv_capture *cap, const uint8_t *l3,
     }
     cap->stats.outgoing++;
 
+    /*
+     * The engine bypasses truncated packets, so a large Chrome ClientHello cut
+     * by the snaplen (or a GSO super-packet) silently loses the strategy.
+     * Keep a rate-limited debug breadcrumb so `log_level = debug` shows the
+     * difference between curl (~300 B hello, never truncated) and Chrome
+     * (large/PQ hello).
+     */
+    if (pkt.truncated && pkt.proto == IPPROTO_TCP && pkt.payload_len > 0 &&
+        pkt.payload_off < frame_len) {
+        size_t avail = frame_len - pkt.payload_off;
+
+        if (avail > pkt.payload_len) {
+            avail = pkt.payload_len;
+        }
+        if (avail >= 6 &&
+            rv_l7_tls_clienthello_start(frame + pkt.payload_off, avail)) {
+            cap->truncated_hellos++;
+            if ((cap->truncated_hellos % 64u) == 1u) {
+                LOG_DEBUG("capture: truncated TLS ClientHello "
+                          "(queued=%zu bytes, snaplen=%d, %llu total); "
+                          "the engine will bypass this flow as truncated",
+                          avail, RV_NFQ_SNAPLEN,
+                          (unsigned long long)cap->truncated_hellos);
+            }
+        }
+    }
+
     if (cap->intercept_dns && pkt.proto == IPPROTO_UDP && pkt.dport == 53) {
         if (cap->dns == NULL) {
             /* Interception is configured but the proxy failed to start:
@@ -1271,5 +1306,16 @@ int rv_capture_test_render_ruleset(const rv_config *cfg, int queue_num,
 {
     return build_ruleset(cfg, queue_num, intercept_dns, byte_cut, clamp_mss,
                          buf, bufsz, err, errlen);
+}
+
+/* Test-only view of the NFQUEUE sizing constants (see capture.c header). */
+size_t rv_capture_test_snaplen(void)
+{
+    return RV_NFQ_SNAPLEN;
+}
+
+size_t rv_capture_test_buf_size(void)
+{
+    return RV_NFQ_BUF_SIZE;
 }
 #endif
