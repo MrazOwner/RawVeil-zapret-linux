@@ -880,7 +880,20 @@ static rv_verdict capture_process(rv_capture *cap, const uint8_t *l3,
         disposition = rv_engine_on_packet(cap->engine, &pkt, frame, frame_len);
         rv_engine_get_stats(cap->engine, &after);
         if (after.injected_frames > before.injected_frames) {
-            /* Replacement segments/fakes were sent: drop the original. */
+            /*
+             * Replacement segments/fakes were sent, normally the original must
+             * be dropped.  Exception: the engine rebuilt the UDP original and
+             * found it larger than the MTU (GSO super-packet/coalesced QUIC).
+             * It cannot be re-emitted as one IPPROTO_RAW frame (EMSGSIZE), so
+             * let the kernel deliver the captured packet and segment it: the
+             * fakes are already on the wire, the real datagram follows.
+             */
+            if (rv_engine_keep_original(cap->engine)) {
+                LOG_DEBUG("capture: oversized UDP original left to the "
+                          "kernel (fakes injected, verdict accept)");
+                cap->stats.verdict_accept++;
+                return RV_VERDICT_ACCEPT;
+            }
             cap->stats.verdict_drop++;
             return RV_VERDICT_DROP;
         }
