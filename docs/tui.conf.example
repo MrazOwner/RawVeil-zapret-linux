@@ -1,6 +1,0 @@
-# ~/.config/rawveil/tui.conf
-# theme = green | amber | blue | mono
-theme = green
-# colour number for the accent (see "tput colors"); 2 = green, 3 = yellow,
-# 4 = blue, 5 = magenta, 6 = cyan
-# accent = 6
