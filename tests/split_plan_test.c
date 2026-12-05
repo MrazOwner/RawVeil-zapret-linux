@@ -590,8 +590,8 @@ int main(void)
                                    sizeof(blob2));
         blob3_len = read_test_file("etc/blobs/quic_google3.bin", blob3,
                                    sizeof(blob3));
-        check(blob2_len == 1200 && blob3_len == 1200,
-              "quic fake: synthetic blob files are 1200 bytes");
+        check(blob2_len == 1250 && blob3_len == 1200,
+              "quic fake: real blob files are 1250/1200 bytes");
         {
             char err[256] = {0};
             rv_engine *engine = rv_engine_create_offline(
@@ -614,17 +614,17 @@ int main(void)
                       "fake_quic_initial");
                 check(profile != NULL &&
                           profile->udp_fake_payload != NULL &&
-                          profile->udp_fake_payload_len == 1200 &&
+                          profile->udp_fake_payload_len == 1250 &&
                           profile->udp_fake2_payload != NULL &&
                           profile->udp_fake2_payload_len == 1200,
-                      "quic fake: both named UDP blobs loaded");
+                      "quic fake: both named UDP blobs loaded at full size");
                 check(profile != NULL &&
                           strstr(profile->udp_fake_blob,
                                  "quic_google2.bin") != NULL &&
                           strstr(profile->udp_fake2_blob,
                                  "quic_google3.bin") != NULL,
                       "quic fake: named UDP blobs resolved to files");
-                if (profile != NULL && blob2_len == 1200 &&
+                if (profile != NULL && blob2_len == 1250 &&
                     blob3_len == 1200) {
                     uint8_t initial[1300];
                     uint8_t frame[1600];
@@ -686,19 +686,43 @@ int main(void)
                             }
                             if (plen < 1 ||
                                 rv_quic_parse(payload, plen, &di) != 1 ||
-                                !di.is_initial || di.is_version_negotiation) {
+                                di.is_version_negotiation) {
                                 parse_ok = 0;
+                            }
+                            /* Group 1 is a v1 Initial; quic_google3 uses the
+                             * zapret placeholder version 0x1a2a3a4a, which is
+                             * a long header but not a parseable Initial. */
+                            if (i < 4) {
+                                if (!di.is_initial ||
+                                    di.version != RV_QUIC_VERSION_1) {
+                                    parse_ok = 0;
+                                }
+                            } else if (i == 4) {
+                                if (!di.is_long ||
+                                    di.version != 0x1a2a3a4au) {
+                                    parse_ok = 0;
+                                }
                             }
                         }
                         original_ok =
                             engine->tx_frames[5].len >= 28 + initial_len &&
                             memcmp(engine->tx_frames[5].data + 28, initial,
                                    initial_len) == 0;
+                        {
+                            /* The 1250-byte quic_google2 must survive whole:
+                             * a 1200-byte clamp would be a silent truncation. */
+                            const uint8_t *f0 = engine->tx_frames[0].data;
+
+                            check(engine->tx_frames[0].len == 28 + 1250 &&
+                                      memcmp(f0 + 28, blob2, 1250) == 0,
+                                  "quic fake: 1250-byte blob is not truncated "
+                                  "and byte-identical");
+                        }
                         check(exact_ok,
-                              "quic fake: group1 x4 = quic_google2, group2 "
-                              "x1 = quic_google3 byte-identical");
+                              "quic fake: group1 x4 = quic_google2 (1250), "
+                              "group2 x1 = quic_google3 (1200) byte-identical");
                         check(parse_ok,
-                              "quic fake: every fake parses as valid Initial");
+                              "quic fake: fakes are valid QUIC long headers");
                         check(original_ok,
                               "quic fake: original Initial re-emitted last");
                     }
@@ -714,24 +738,32 @@ int main(void)
                               "rv_engine_on_packet (4+1+original)");
                     }
                 }
-                /* Named fake_blob resolution (zapret-exact alt11_split uses
-                 * `fake_blob = google_ch`): the pattern must come from the
-                 * real file, not from the generated fallback payload. */
+                /* Named fake_blob resolution: alt11_split uses the exact
+                 * zapret seqovl pattern (tls_google3, 600 B) and alt11_tls
+                 * uses the captured Google ClientHello (tls_google, 681 B). */
                 {
                     rv_compiled_profile *split_blob =
                         find_profile_by_name(engine, "alt11_split");
+                    rv_compiled_profile *tls_blob =
+                        find_profile_by_name(engine, "alt11_tls");
 
                     check(split_blob != NULL,
                           "blob: [profile.alt11_split] present");
                     check(split_blob != NULL &&
                               split_blob->fake_payload_from_file == 1,
-                          "blob: named fake_blob loaded from file");
+                          "blob: alt11_split fake_blob loaded from file");
                     check(split_blob != NULL &&
-                              split_blob->fake_payload_len == 1565,
-                          "blob: captured ClientHello is 1565 bytes");
+                              split_blob->fake_payload_len == 600,
+                          "blob: exact seqovl pattern is 600 bytes "
+                          "(tls_google3)");
                     check(split_blob != NULL &&
                               split_blob->seqovl_pattern_fake == 1,
                           "blob: seqovl_pattern=fake enabled");
+                    check(tls_blob != NULL &&
+                              tls_blob->fake_payload_from_file == 1 &&
+                              tls_blob->fake_payload_len == 681,
+                          "blob: alt11_tls ClientHello is 681 bytes "
+                          "(tls_google)");
                 }
                 rv_engine_destroy(engine);
             }
@@ -865,8 +897,12 @@ int main(void)
             check(splitp != NULL && splitp->split_positions[0] != '\0',
                   "alt11: split_positions parsed from config");
             check(splitp != NULL && splitp->fake_payload_from_file == 1 &&
-                      splitp->seqovl_pattern_fake == 1,
-                  "alt11: split pattern blob loaded");
+                      splitp->seqovl_pattern_fake == 1 &&
+                      splitp->fake_payload_len == 600,
+                  "alt11: split pattern blob loaded (tls_google3, 600 B)");
+            check(tlsfake != NULL && tlsfake->fake_payload_from_file == 1 &&
+                      tlsfake->fake_payload_len == 681,
+                  "alt11: TLS fake blob loaded (tls_google, 681 B)");
 
             hello_len = build_tls_client_hello("youtubei.googleapis.com",
                                                hello, sizeof(hello));
@@ -1009,6 +1045,16 @@ int main(void)
                     }
                 }
                 check(ok, "alt11: split segments lengths/seq/ip_id");
+                {
+                    const uint8_t *f0 = engine->tx_frames[13].data;
+
+                    check(splitp->fake_payload_len == 600 &&
+                              engine->tx_frames[13].len >= 40 + 600 &&
+                              memcmp(f0 + 40, splitp->fake_payload,
+                                     600) == 0,
+                          "alt11: split prefix is the first 600 bytes of "
+                          "tls_google3");
+                }
             }
 
             /* Full engine path: one aggregated action, flushed once, and the
