@@ -130,6 +130,7 @@ collect_configs() {
              "$ROOT"/etc/matrix/*.conf "$ROOT"/etc/matrix-ws/*.conf \
              "$ROOT"/etc/matrix-deep/*.conf "$ROOT"/etc/matrix-zapret/*.conf \
              "$ROOT"/etc/matrix-pipeline/*.conf \
+             "$ROOT"/etc/matrix-quick/*.conf \
              "$ROOT"/etc/variants/*.conf \
              "$ROOT"/etc/video/*.conf \
              "$ROOT"/etc/best/*.conf; do

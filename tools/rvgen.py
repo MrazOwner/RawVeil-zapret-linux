@@ -99,7 +99,8 @@ def main():
     args = ap.parse_args()
 
     patterns = ["etc/matrix/*.conf", "etc/matrix-ws/*.conf",
-                "etc/matrix-deep/*.conf", "etc/video/*.conf",
+                "etc/matrix-deep/*.conf", "etc/matrix-quick/*.conf",
+                "etc/video/*.conf",
                 "etc/presets/*.conf", "etc/best/*.conf", "etc/variants/*.conf"]
     configs = {}
     for pat in patterns:
