@@ -127,5 +127,6 @@ sudo ./build/rawveil on --foreground --config etc/presets/best.conf
 ## Что дальше
 
 - Внутреннее устройство и карта файлов: [docs/how-it-works.md](docs/how-it-works.md).
+- Справочник по конфигам, профилям и флагам: [docs/configuration.md](docs/configuration.md).
 - Если хочется поэкспериментировать со стратегиями, пресеты лежат в
   `etc/presets/`, но для повседневного использования они не нужны.
