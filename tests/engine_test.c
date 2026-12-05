@@ -406,6 +406,44 @@ int main(void)
     check(after.matched_packets == 13, "matched packet counter");
     check(after.send_errors == 0, "no offline send errors");
 
+    check(rv_engine_keep_original(engine) == 0,
+          "normal-size UDP original keeps keep_original clear");
+
+    /*
+     * Oversized UDP original: a fake_session profile gets a >MTU STUN
+     * datagram.  The fakes must still be sent, the original must not be
+     * rebuilt (EMSGSIZE) and keep_original must be set so capture_process()
+     * hands the captured packet back to the kernel (NF_ACCEPT/GSO segment).
+     */
+    {
+        uint8_t big_stun[2000];
+        uint8_t big_frame[4096];
+
+        memset(big_stun, 0, sizeof(big_stun));
+        big_stun[1] = 0x01;
+        big_stun[4] = 0x21;
+        big_stun[5] = 0x12;
+        big_stun[6] = 0xa4;
+        big_stun[7] = 0x42;
+        frame_len = make_udp_frame(big_frame, 54443, big_stun,
+                                   sizeof(big_stun));
+        check(rv_packet_parse(&pkt, big_frame, frame_len) == 1,
+              "parse oversized STUN/UDP frame");
+        check(!udp_original_fits(engine, &pkt),
+              "oversized UDP original detected (> MTU)");
+        rv_engine_get_stats(engine, &before);
+        check(rv_engine_on_packet(engine, &pkt, big_frame, frame_len) ==
+                  RV_FLOW_DISPOSITION_CAPTURE,
+              "oversized UDP original is not a build failure");
+        rv_engine_get_stats(engine, &after);
+        check(rv_engine_keep_original(engine) == 1,
+              "oversized UDP original asks capture to keep it");
+        check(after.injected_frames == before.injected_frames + 2,
+              "only fakes were injected for the oversized original");
+        check(after.resent_frames == before.resent_frames,
+              "oversized UDP original was not rebuilt");
+    }
+
     rv_engine_destroy(engine);
     rv_config_free(&cfg);
 

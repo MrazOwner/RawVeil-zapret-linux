@@ -253,6 +253,9 @@ struct rv_engine {
     rv_tracker *tracker;
     char base_dir[RV_MAX_PATH];
     int redirect_original;
+    /* Oversized UDP original left to the kernel (NF_ACCEPT) instead of being
+     * rebuilt as one L3 frame; consumed by capture_process() after on_packet. */
+    int keep_original;
 
     rv_compiled_profile *profiles;
     size_t profile_count;
@@ -432,6 +435,11 @@ int send_original_tcp(rv_engine *engine, const uint8_t *frame,
                              size_t frame_len, const rv_packet *pkt);
 int send_original_udp(rv_engine *engine, const uint8_t *frame,
                              size_t frame_len, const rv_packet *pkt);
+/* True when the captured UDP datagram fits one uplink MTU. */
+int udp_original_fits(rv_engine *engine, const rv_packet *pkt);
+/* Set when send_original_udp() refused an oversized original: the caller must
+ * let the kernel deliver the captured packet (NF_ACCEPT) instead of DROP. */
+int rv_engine_keep_original(rv_engine *engine);
 uint8_t effective_fake_ttl(const rv_engine *engine,
                                   const rv_compiled_profile *profile);
 int build_tcp_plan(const rv_compiled_profile *profile, size_t split_pos,

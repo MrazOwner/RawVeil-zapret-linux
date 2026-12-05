@@ -2514,9 +2514,40 @@ int send_original_tcp(rv_engine *engine, const uint8_t *frame,
     return 0;
 }
 
+int udp_original_fits(rv_engine *engine, const rv_packet *pkt)
+{
+    unsigned int mtu;
+    size_t need;
+
+    if (engine == NULL || pkt == NULL) {
+        return 0;
+    }
+    mtu = rv_sender_mtu(engine->sender);
+    need = pkt->l3_hdr_len + pkt->l4_hdr_len + pkt->payload_len;
+    return need <= mtu;
+}
+
+/*
+ * Rebuild and re-send the captured UDP datagram as one L3 frame.  A captured
+ * GSO super-packet (or a coalesced QUIC datagram) may be larger than the
+ * uplink MTU; IPPROTO_RAW then fails with EMSGSIZE.  Instead of dropping the
+ * real datagram (which the fake strategy just suppressed), return -2 and let
+ * the caller ACCEPT the original: the kernel still has it and will segment the
+ * GSO packet correctly.
+ */
 int send_original_udp(rv_engine *engine, const uint8_t *frame,
                              size_t frame_len, const rv_packet *pkt)
 {
+    if (!udp_original_fits(engine, pkt)) {
+        char dst[INET6_ADDRSTRLEN];
+
+        format_ip(pkt->family, pkt->dst, dst, sizeof(dst));
+        LOG_WARN("strategy: UDP original does not fit MTU (payload=%zu "
+                 "l3=%zu l4=%zu mtu=%u dst=%s); leaving it to the kernel",
+                 pkt->payload_len, pkt->l3_hdr_len, pkt->l4_hdr_len,
+                 rv_sender_mtu(engine->sender), dst);
+        return -2;
+    }
     if (tx_add_udp(engine, frame, frame_len, pkt,
                    frame + pkt->payload_off, pkt->payload_len, 0) < 0) {
         return -1;
@@ -2984,6 +3015,29 @@ int apply_tcp_strategy(rv_engine *engine, rv_compiled_profile *profile,
     return 0;
 }
 
+/*
+ * Send the original UDP datagram, or remember that the kernel should deliver
+ * it (oversized/GSO).  Returns 0 when it was sent or deferred to the kernel,
+ * -1 on a real build error.
+ */
+static int udp_original_send_or_keep(rv_engine *engine,
+                                     const uint8_t *frame, size_t frame_len,
+                                     const rv_packet *pkt, int *sent_original)
+{
+    int rc = send_original_udp(engine, frame, frame_len, pkt);
+
+    if (rc == -2) {
+        engine->keep_original = 1;
+        *sent_original = 1;
+        return 0;
+    }
+    if (rc < 0) {
+        return -1;
+    }
+    *sent_original = 1;
+    return 0;
+}
+
 int apply_udp_strategy(rv_engine *engine, rv_compiled_profile *profile,
                               const rv_flow_key *key, rv_tracker_view *view,
                               const uint8_t *frame, size_t frame_len,
@@ -3105,10 +3159,9 @@ int apply_udp_strategy(rv_engine *engine, rv_compiled_profile *profile,
          profile->strategy == RV_STRATEGY_FAKE)) {
         if (!profile->fake_before && profile->replace_original &&
             engine->redirect_original) {
-            if (send_original_udp(engine, frame, frame_len, pkt) < 0) {
+            if (udp_original_send_or_keep(engine, frame, frame_len, pkt,
+                                          &sent_original) < 0) {
                 action = -1;
-            } else {
-                sent_original = 1;
             }
         }
         if (action >= 0) {
@@ -3118,10 +3171,9 @@ int apply_udp_strategy(rv_engine *engine, rv_compiled_profile *profile,
         if (action >= 0 && profile->fake_before &&
             profile->replace_original && !sent_original &&
             engine->redirect_original) {
-            if (send_original_udp(engine, frame, frame_len, pkt) < 0) {
+            if (udp_original_send_or_keep(engine, frame, frame_len, pkt,
+                                          &sent_original) < 0) {
                 action = -1;
-            } else {
-                sent_original = 1;
             }
         }
         if (action >= 0 && view->packets_seen >=
@@ -3156,10 +3208,10 @@ int apply_udp_strategy(rv_engine *engine, rv_compiled_profile *profile,
 
     if (profile->replace_original && !sent_original &&
         engine->redirect_original) {
-        if (send_original_udp(engine, frame, frame_len, pkt) < 0) {
+        if (udp_original_send_or_keep(engine, frame, frame_len, pkt,
+                                      &sent_original) < 0) {
             return -1;
         }
-        sent_original = 1;
     }
     return (action > 0 || sent_original) ? 1 : 0;
 }
@@ -3322,6 +3374,11 @@ int rv_engine_start_autottl(rv_engine *engine)
 unsigned rv_engine_auto_ttl(const rv_engine *engine)
 {
     return engine != NULL ? engine->auto_ttl_hop : 0;
+}
+
+int rv_engine_keep_original(rv_engine *engine)
+{
+    return engine != NULL ? engine->keep_original : 0;
 }
 
 const char *failure_name(rv_failure_kind kind)
@@ -3850,6 +3907,7 @@ rv_flow_disposition rv_engine_on_packet(rv_engine *engine,
     if (engine == NULL || pkt == NULL || frame == NULL) {
         return RV_FLOW_DISPOSITION_BYPASS;
     }
+    engine->keep_original = 0;
     if (pkt->family == 0) {
         return RV_FLOW_DISPOSITION_BYPASS;
     }

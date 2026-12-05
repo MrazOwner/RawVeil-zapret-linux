@@ -154,6 +154,14 @@ int rv_engine_start_autottl(rv_engine *engine);
 /* Current calibrated fake TTL; 0 when no hop has been learned yet. */
 unsigned rv_engine_auto_ttl(const rv_engine *engine);
 
+/* True when a captured UDP datagram fits one uplink MTU and can be rebuilt
+ * as a single L3 frame (oversized/GSO originals are left to the kernel). */
+int udp_original_fits(rv_engine *engine, const rv_packet *pkt);
+
+/* True after on_packet() when an oversized UDP original was left to the
+ * kernel; the capture layer then ACCEPTs the original instead of dropping it. */
+int rv_engine_keep_original(rv_engine *engine);
+
 void rv_engine_expire(rv_engine *engine, time_t now);
 void rv_engine_get_stats(rv_engine *engine, rv_engine_stats *out);
 size_t rv_engine_tracker_count(rv_engine *engine);
