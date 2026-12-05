@@ -32,6 +32,12 @@ HOST_HELPER=$SBIN_DIR/rawveil-host
 log() { printf 'rawveil-install: %s\n' "$*" >&2; }
 die() { log "ERROR: $*"; exit 1; }
 need_root() { [ "$(id -u)" -eq 0 ] || die "run as root"; }
+need_systemd() {
+    command -v systemctl >/dev/null 2>&1 ||
+        die "systemd is required (systemctl not found)"
+    [ -d /run/systemd/system ] ||
+        die "systemd is not running (RawVeil install is systemd-only)"
+}
 
 check_deps() {
     command -v make >/dev/null 2>&1 || die "make is required"
@@ -55,9 +61,18 @@ backup_config_once() {
         printf 'original=%s\n' "$backup" > "$STATE_FILE"
         log "backed up existing config to $backup"
     else
-        install -Dm644 "$ROOT_DIR/etc/rawveil.conf" "$CONF"
+        # Fresh install: use the verified preset.  Its lists paths are
+        # relative to etc/presets ("../lists/..."); the installed lists live
+        # in /etc/rawveil/lists next to the config.
+        default_conf="$ROOT_DIR/etc/presets/best.conf"
+        if [ ! -f "$default_conf" ]; then
+            default_conf="$ROOT_DIR/etc/rawveil.conf"
+        fi
+        [ -f "$default_conf" ] || die "no default config found"
+        sed -E 's#^([[:space:]]*lists[[:space:]]*=[[:space:]]*)\.\./lists/#\1lists/#' \
+            "$default_conf" | install -Dm644 /dev/stdin "$CONF"
         printf 'original=\n' > "$STATE_FILE"
-        log "installed default config $CONF"
+        log "installed default config $CONF (from ${default_conf#"$ROOT_DIR"/})"
     fi
 }
 
@@ -65,8 +80,8 @@ install_unit() {
     install -Dm644 /dev/stdin "$UNIT" <<EOF
 [Unit]
 Description=RawVeil host DPI bypass
-After=network-online.target
-Wants=network-online.target
+After=network-online.target nftables.service
+Wants=network-online.target nftables.service
 StartLimitBurst=3
 StartLimitIntervalSec=60
 
@@ -91,6 +106,7 @@ EOF
 
 do_install() {
     need_root
+    need_systemd
     check_deps
     log "building RawVeil"
     make -C "$ROOT_DIR" -j"$(nproc 2>/dev/null || echo 2)"
@@ -126,23 +142,29 @@ EOF
             [ -e "$dest" ] || install -Dm644 "$list_file" "$dest"
         done
     fi
+    if [ -d "$ROOT_DIR/etc/blobs" ]; then
+        install -d "$CONF_DIR/blobs"
+        for blob in "$ROOT_DIR"/etc/blobs/*; do
+            [ -f "$blob" ] || continue
+            dest="$CONF_DIR/blobs/${blob##*/}"
+            [ -e "$dest" ] || install -Dm644 "$blob" "$dest"
+        done
+        log "blobs:     $CONF_DIR/blobs (existing files kept)"
+    fi
     install_unit
 
     log "installed: $BIN_DIR/rawveil"
     log "installed: $HOST_HELPER"
     log "config:    $CONF"
-    log "service is NOT enabled at boot (safe default)"
-    log "run:       sudo $HOST_HELPER run    # foreground"
-    log "or:        sudo systemctl start rawveil-host"
+    log "service is NOT enabled and NOT started (safe default)"
+    log "start:     sudo systemctl start rawveil-host"
     log "stop:      sudo $0 stop"
 }
 
 do_stop() {
     need_root
-    if command -v systemctl >/dev/null 2>&1 &&
-       systemctl list-unit-files rawveil-host.service >/dev/null 2>&1; then
-        systemctl stop rawveil-host.service 2>/dev/null || true
-    fi
+    need_systemd
+    systemctl stop rawveil-host.service 2>/dev/null || true
     if [ -x "$HOST_HELPER" ]; then
         "$HOST_HELPER" stop || true
     fi
@@ -151,65 +173,44 @@ do_stop() {
 
 do_start() {
     need_root
+    need_systemd
     [ -x "$HOST_HELPER" ] || die "run '$0 install' first"
-    if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
-        systemctl start rawveil-host.service
-        log "rawveil-host.service started"
-    else
-        exec "$HOST_HELPER" run
-    fi
+    systemctl start rawveil-host.service
+    log "rawveil-host.service started"
+    log "logs: sudo journalctl -u rawveil-host -f"
 }
 
 do_restart() {
     need_root
+    need_systemd
     do_stop
     do_start
 }
 
 do_status() {
-    if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
-        systemctl status rawveil-host.service --no-pager 2>/dev/null || true
-    fi
+    need_systemd
+    systemctl status rawveil-host.service --no-pager 2>/dev/null || true
     [ -x "$HOST_HELPER" ] && "$HOST_HELPER" status || true
 }
 
 do_reset() {
+    if [ "${1:-}" != "--yes" ]; then
+        log "reset is destructive: it stops RawVeil, uninstalls it and removes"
+        log "its runtime state and backups.  System DNS is NOT modified."
+        log "run: sudo $0 reset --yes"
+        exit 1
+    fi
     need_root
+    need_systemd
     do_stop
     do_uninstall
-
-    # The DoT drop-in was added manually during troubleshooting, not by
-    # install.sh.  Remove it so DNS returns to the previous resolver setup.
-    rm -f /etc/systemd/resolved.conf.d/rawveil-dot.conf
-    # Revert the resolver state of every interface that carries a default
-    # route instead of assuming a hardcoded uplink name.
-    if command -v resolvectl >/dev/null 2>&1; then
-        default_devs=""
-        if command -v ip >/dev/null 2>&1; then
-            default_devs=$(ip -o route show default 2>/dev/null |
-                           awk '{for (i = 1; i < NF; i++) if ($i == "dev") print $(i + 1)}' |
-                           sort -u) || default_devs=""
-        fi
-        if [ -z "$default_devs" ]; then
-            default_devs=$(ls /sys/class/net 2>/dev/null | grep -v '^lo$' || true)
-        fi
-        for dev in $default_devs; do
-            resolvectl revert "$dev" >/dev/null 2>&1 || true
-        done
-    fi
-    if command -v systemctl >/dev/null 2>&1; then
-        systemctl restart systemd-resolved >/dev/null 2>&1 || true
-        systemctl daemon-reload >/dev/null 2>&1 || true
-    fi
-
     rm -rf /run/rawveil-host /var/lib/rawveil
-
     log "reset complete"
     log "  nftables table: inet rawveil (removed on stop)"
     log "  rawveil-host service/helper: removed"
     log "  rawveil config: restored or removed by uninstall"
-    log "  DoT drop-in: removed"
-    log "  DNS resolver: restored to system defaults"
+    log "  runtime state + backups: removed"
+    log "  system DNS: untouched"
 }
 
 do_uninstall() {
@@ -242,12 +243,13 @@ usage() {
 Usage: $0 {install|start|stop|restart|status|uninstall|reset|cleanup}
 
   install     build and install binary/helper/service; back up existing config
-  start       start systemd service (or run in foreground without systemd)
-  stop        stop RawVeil and detach the TC hook
+  start       start the systemd service (rawveil-host)
+  stop        stop RawVeil and remove the nftables capture rules
   restart     stop then start RawVeil
   status      show service/process state
   uninstall   stop, remove files, restore original config if one was backed up
-  reset       full rollback including DoT drop-in and runtime state
+  reset --yes stop + uninstall + remove runtime state and backups
+              (destructive; system DNS is not modified)
   cleanup     remove pid/stats state without starting RawVeil
 EOF
 }
@@ -259,7 +261,7 @@ case "${1:-install}" in
     restart) do_restart ;;
     status) do_status ;;
     uninstall) do_uninstall ;;
-    reset) do_reset ;;
+    reset) do_reset "${2:-}" ;;
     cleanup)
         need_root
         [ -x "$HOST_HELPER" ] && "$HOST_HELPER" cleanup
