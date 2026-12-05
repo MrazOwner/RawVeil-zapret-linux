@@ -22,6 +22,7 @@ int build_tcp_plan(const rv_compiled_profile *profile, size_t split_pos,
     plan->ack_mode = profile->ack_mode;
     plan->ack_delta = profile->ack_delta;
     plan->badseq_delta = profile->badseq_delta;
+    plan->ip_id_zero = profile->ip_id_zero;
     boundaries[0] = 0;
 
     if (profile->split_extra_one && segments == 2 && split_pos > 1) {
@@ -98,6 +99,20 @@ int build_tcp_plan(const rv_compiled_profile *profile, size_t split_pos,
     return 0;
 }
 
+/*
+ * zapret ip_id=zero: clear the IPv4 identification field on every frame a
+ * send_tcp_chunks() call just added.  rv_ip_set_id() returns -1 for IPv6,
+ * which is expected and ignored (a v6 flow keeps its ID semantics).
+ */
+static void mark_ip_id_zero(rv_engine *engine, size_t first)
+{
+    size_t i;
+
+    for (i = first; i < engine->tx_count; i++) {
+        (void)rv_ip_set_id(engine->tx_bufs[i], engine->tx_frames[i].len, 0);
+    }
+}
+
 /* Emit plan segments [from, to); keeps PSH only on the final segment. */
 int emit_tcp_plan(rv_engine *engine, const rv_tcp_plan *plan,
                          size_t from, size_t to, const uint8_t *frame,
@@ -159,19 +174,33 @@ int emit_tcp_plan(rv_engine *engine, const rv_tcp_plan *plan,
                     }
                     memcpy(tmp + ovl,
                            frame + pkt->payload_off + plan->start[k], seg_len);
-                    if (send_tcp_chunks(engine, frame, frame_len, pkt,
-                                        seq - (uint32_t)ovl, ack, flags, tmp,
-                                        ovl + seg_len, 0) < 0) {
-                        return -1;
+                    {
+                        size_t tx_before = engine->tx_count;
+
+                        if (send_tcp_chunks(engine, frame, frame_len, pkt,
+                                            seq - (uint32_t)ovl, ack, flags,
+                                            tmp, ovl + seg_len, 0) < 0) {
+                            return -1;
+                        }
+                        if (plan->ip_id_zero) {
+                            mark_ip_id_zero(engine, tx_before);
+                        }
                     }
                     continue;
                 }
             }
-            if (send_tcp_chunks(engine, frame, frame_len, pkt, seq, ack,
-                                flags,
-                                frame + pkt->payload_off + plan->start[k],
-                                plan->end[k] - plan->start[k], 0) < 0) {
-                return -1;
+            {
+                size_t tx_before = engine->tx_count;
+
+                if (send_tcp_chunks(engine, frame, frame_len, pkt, seq, ack,
+                                    flags,
+                                    frame + pkt->payload_off + plan->start[k],
+                                    plan->end[k] - plan->start[k], 0) < 0) {
+                    return -1;
+                }
+                if (plan->ip_id_zero) {
+                    mark_ip_id_zero(engine, tx_before);
+                }
             }
         }
     }

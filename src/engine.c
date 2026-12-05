@@ -1545,6 +1545,23 @@ static const char *resolve_blob_path(rv_engine *engine, const char *value,
                 n = snprintf(buf, bufsz, suffixes[i], engine->base_dir, value);
             }
             if (n > 0 && (size_t)n < bufsz && access(buf, R_OK) == 0) {
+                /*
+                 * load_fake_payload() prepends engine->base_dir to every
+                 * relative path, so a relative candidate such as
+                 * "etc/presets/../blobs/google_ch.bin" would be resolved
+                 * twice and never open.  Hand it an absolute path; if
+                 * realpath() fails (e.g. race), keep the relative candidate.
+                 */
+                char *abs = realpath(buf, NULL);
+
+                if (abs != NULL) {
+                    size_t abs_len = strlen(abs);
+
+                    if (abs_len < bufsz) {
+                        memcpy(buf, abs, abs_len + 1);
+                    }
+                    free(abs);
+                }
                 LOG_DEBUG("blob '%s' -> %s", value, buf);
                 return buf;
             }

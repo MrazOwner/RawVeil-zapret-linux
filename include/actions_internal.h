@@ -286,6 +286,7 @@ typedef struct rv_tcp_plan {
     int ack_mode;    /* 0 = normal, 1 = +delta, 2 = -delta, 3 = alternate */
     unsigned ack_delta;
     unsigned badseq_delta; /* seq shifted back on the last segment */
+    int ip_id_zero; /* zapret ip_id=zero: clear IPv4 ID on emitted segments */
     /* zapret seqovl_pattern: prepend these bytes to the first segment and
      * shift its seq back by ovl_len.  0 = plain behaviour. */
     size_t ovl_len;
