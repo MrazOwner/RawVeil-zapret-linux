@@ -201,6 +201,10 @@ typedef struct rv_compiled_profile {
     uint8_t *udp_fake_payload;
     size_t udp_fake_payload_len;
     char udp_fake_blob[RV_MAX_PATH];
+    uint8_t *udp_fake2_payload;
+    size_t udp_fake2_payload_len;
+    char udp_fake2_blob[RV_MAX_PATH];
+    int udp_fake2_count;
     /* Step 3 techniques. */
     int hostfake;              /* hostfakesplit: same-length SNI swap */
     int seqovl_fake;           /* --seqovl-fake: fake prefix length    */

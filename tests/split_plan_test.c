@@ -35,6 +35,19 @@ static uint16_t be16(const uint8_t *p)
     return (uint16_t)(((uint16_t)p[0] << 8) | (uint16_t)p[1]);
 }
 
+static size_t read_test_file(const char *path, uint8_t *buf, size_t cap)
+{
+    FILE *fp = fopen(path, "rb");
+    size_t n;
+
+    if (fp == NULL) {
+        return 0;
+    }
+    n = fread(buf, 1, cap, fp);
+    fclose(fp);
+    return n;
+}
+
 /* Synthetic Ethernet + IPv4 + TCP frame with 100 bytes of payload. */
 static size_t build_test_frame(uint8_t *frame, size_t cap)
 {
@@ -558,16 +571,27 @@ int main(void)
         }
     }
 
-    /* ---- zapret-exact preset: 6 fake QUIC Initials, no quic_block ---- */
+    /* ---- zapret-exact preset: two QUIC blob groups, no quic_block ---- */
     {
         static const uint8_t dcid[8] = { 0x83, 0x94, 0xc8, 0xf0,
                                          0x3e, 0x51, 0x57, 0x08 };
+        uint8_t blob2[1500];
+        uint8_t blob3[1500];
+        size_t blob2_len;
+        size_t blob3_len;
         rv_config cfg;
+
         rv_config_defaults(&cfg);
         rv_log_init(RV_LOG_ERROR, 0, "split_plan_test");
         check(rv_config_load(&cfg, "etc/presets/zapret-exact.conf", 1) == 0 &&
                   rv_config_validate(&cfg) == 0,
               "quic fake: zapret-exact preset loads/validates");
+        blob2_len = read_test_file("etc/blobs/quic_google2.bin", blob2,
+                                   sizeof(blob2));
+        blob3_len = read_test_file("etc/blobs/quic_google3.bin", blob3,
+                                   sizeof(blob3));
+        check(blob2_len == 1200 && blob3_len == 1200,
+              "quic fake: synthetic blob files are 1200 bytes");
         {
             char err[256] = {0};
             rv_engine *engine = rv_engine_create_offline(
@@ -581,7 +605,27 @@ int main(void)
                 check(profile != NULL, "quic fake: [profile.quic_fake]");
                 check(find_profile_by_name(engine, "q_block") == NULL,
                       "quic fake: quic_block profile removed from preset");
-                if (profile != NULL) {
+                check(profile != NULL &&
+                          profile->strategy == RV_STRATEGY_FAKE &&
+                          profile->fake_quic_initial == 0 &&
+                          profile->fake_count == 4 &&
+                          profile->udp_fake2_count == 1,
+                      "quic fake: strategy=fake, groups 4+1, no "
+                      "fake_quic_initial");
+                check(profile != NULL &&
+                          profile->udp_fake_payload != NULL &&
+                          profile->udp_fake_payload_len == 1200 &&
+                          profile->udp_fake2_payload != NULL &&
+                          profile->udp_fake2_payload_len == 1200,
+                      "quic fake: both named UDP blobs loaded");
+                check(profile != NULL &&
+                          strstr(profile->udp_fake_blob,
+                                 "quic_google2.bin") != NULL &&
+                          strstr(profile->udp_fake2_blob,
+                                 "quic_google3.bin") != NULL,
+                      "quic fake: named UDP blobs resolved to files");
+                if (profile != NULL && blob2_len == 1200 &&
+                    blob3_len == 1200) {
                     uint8_t initial[1300];
                     uint8_t frame[1600];
                     size_t initial_len = 0;
@@ -592,13 +636,6 @@ int main(void)
                     rv_tracker_view view;
                     int rc;
 
-                    check(profile->fake_quic_initial == 1 &&
-                              profile->fake_quic_repeats == 6 &&
-                              profile->strategy == RV_STRATEGY_NONE &&
-                              profile->quic_ttl == 4 &&
-                              profile->quic_dcid_rotate == 1,
-                          "quic fake: strategy=none, 6 repeats, ttl=4, "
-                          "dcid_rotate");
                     check(rv_quic_initial_encode_crypto(
                               dcid, sizeof(dcid), RV_QUIC_VERSION_1,
                               (const uint8_t *)"hello", 5, initial,
@@ -618,39 +655,63 @@ int main(void)
                     rc = apply_udp_strategy(engine, profile, &key, &view,
                                             frame, frame_len, &pkt);
                     check(rc > 0, "quic fake: UDP strategy applied");
-                    check(engine->tx_count == 7,
-                          "quic fake: 6 decoys + original queued");
-                    if (engine->tx_count == 7) {
-                        int decoys_ok = 1;
-                        int no_vn = 1;
-                        int original_ok = 0;
+                    check(engine->tx_count == 6,
+                          "quic fake: 4+1 fakes + original queued");
+                    if (engine->tx_count == 6) {
+                        int exact_ok = 1;
+                        int parse_ok = 1;
+                        int original_ok;
                         size_t i;
 
                         for (i = 0; i < 6; i++) {
                             const uint8_t *f = engine->tx_frames[i].data;
                             size_t flen = engine->tx_frames[i].len;
+                            const uint8_t *payload = f + 28;
+                            size_t plen = flen > 28 ? flen - 28 : 0;
+                            const uint8_t *want = NULL;
+                            size_t want_len = 0;
                             rv_quic_info di;
 
-                            if (flen < 28 ||
-                                rv_quic_parse(f + 28, flen - 28, &di) != 1 ||
-                                !di.is_initial ||
-                                di.version != RV_QUIC_VERSION_1) {
-                                decoys_ok = 0;
+                            if (i < 4) {
+                                want = blob2;
+                                want_len = blob2_len;
+                            } else if (i == 4) {
+                                want = blob3;
+                                want_len = blob3_len;
                             }
-                            if (rv_quic_parse(f + 28, flen - 28, &di) == 1 &&
-                                di.is_version_negotiation) {
-                                no_vn = 0;
+                            if (want != NULL &&
+                                (plen != want_len ||
+                                 memcmp(payload, want, want_len) != 0)) {
+                                exact_ok = 0;
+                            }
+                            if (plen < 1 ||
+                                rv_quic_parse(payload, plen, &di) != 1 ||
+                                !di.is_initial || di.is_version_negotiation) {
+                                parse_ok = 0;
                             }
                         }
                         original_ok =
-                            engine->tx_frames[6].len >= 28 + initial_len &&
-                            memcmp(engine->tx_frames[6].data + 28, initial,
+                            engine->tx_frames[5].len >= 28 + initial_len &&
+                            memcmp(engine->tx_frames[5].data + 28, initial,
                                    initial_len) == 0;
-                        check(decoys_ok,
-                              "quic fake: six decoy Initials before original");
-                        check(no_vn, "quic fake: no VN packet sent");
+                        check(exact_ok,
+                              "quic fake: group1 x4 = quic_google2, group2 "
+                              "x1 = quic_google3 byte-identical");
+                        check(parse_ok,
+                              "quic fake: every fake parses as valid Initial");
                         check(original_ok,
                               "quic fake: original Initial re-emitted last");
+                    }
+                    /* Full engine path aggregates 4+1 fakes + original. */
+                    engine->tx_count = 0;
+                    (void)rv_engine_on_packet(engine, &pkt, frame, frame_len);
+                    {
+                        rv_engine_stats st;
+
+                        rv_engine_get_stats(engine, &st);
+                        check(st.injected_frames == 6,
+                              "quic fake: 6 frames injected via "
+                              "rv_engine_on_packet (4+1+original)");
                     }
                 }
                 /* Named fake_blob resolution (zapret-exact alt11_split uses

@@ -779,6 +779,9 @@ void free_profile_payloads(rv_compiled_profile *profiles, size_t count)
         free(profiles[i].udp_fake_payload);
         profiles[i].udp_fake_payload = NULL;
         profiles[i].udp_fake_payload_len = 0;
+        free(profiles[i].udp_fake2_payload);
+        profiles[i].udp_fake2_payload = NULL;
+        profiles[i].udp_fake2_payload_len = 0;
         list_patterns_free(&profiles[i]);
         ip_ranges_free(&profiles[i]);
     }
@@ -863,6 +866,8 @@ int compile_one_profile(rv_engine *engine, const rv_config *cfg,
         profile_int_strict(cfg, src->name, "fake_count", 1, 10,
                            1, RV_MAX_FAKE_COUNT,
                            &profile->fake_count) < 0 ||
+        profile_int_strict(cfg, src->name, "udp_fake2_count", 0, 10,
+                           0, 64, &profile->udp_fake2_count) < 0 ||
         profile_int_strict(cfg, src->name, "session_freeze_after", 1, 10,
                            0, 1000000,
                            &profile->session_freeze_after) < 0 ||
@@ -1074,8 +1079,24 @@ int compile_one_profile(rv_engine *engine, const rv_config *cfg,
     if (profile->fake_quic_initial && profile->fake_quic_repeats == 0) {
         profile->fake_quic_repeats = 6;
     }
-    rv_strlcpy(profile->udp_fake_blob, sizeof(profile->udp_fake_blob),
-               profile_str(cfg, src->name, "udp_fake_blob", ""));
+    {
+        char resolved[RV_MAX_PATH];
+        const char *want = profile_str(cfg, src->name, "udp_fake_blob", "");
+        const char *path = resolve_blob_path(engine, want, resolved,
+                                             sizeof(resolved));
+
+        rv_strlcpy(profile->udp_fake_blob, sizeof(profile->udp_fake_blob),
+                   path != NULL ? path : "");
+    }
+    {
+        char resolved[RV_MAX_PATH];
+        const char *want = profile_str(cfg, src->name, "udp_fake2_blob", "");
+        const char *path = resolve_blob_path(engine, want, resolved,
+                                             sizeof(resolved));
+
+        rv_strlcpy(profile->udp_fake2_blob, sizeof(profile->udp_fake2_blob),
+                   path != NULL ? path : "");
+    }
     value = profile_str(cfg, src->name, "fake_ttl", "0");
     if (strcasecmp(value, "auto") == 0) {
         profile->fake_ttl = 0;
@@ -1384,7 +1405,8 @@ int compile_one_profile(rv_engine *engine, const rv_config *cfg,
             load_fake_payload(engine, profile, path);
         }
     }
-    if (profile->udp_fake_blob[0] != '\0') {
+    if (profile->udp_fake_blob[0] != '\0' ||
+        profile->udp_fake2_blob[0] != '\0') {
         load_udp_fake(engine, profile);
     }
     if (profile->fake_payload == NULL || profile->fake_payload_len == 0) {
