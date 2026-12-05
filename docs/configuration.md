@@ -241,9 +241,10 @@ profile = youtube_alt11
 
 Стратегии: `multisplit`, `fakedsplit`, `fake`, `fake_session`,
 `hostfakesplit`, `quic_fragment` (`fragment`), `quic_crypto_split`
-(`quic_crypto`), `quic_block` (`force_tcp`), `fake_quic_initial`, `none`
-(`passthrough`). `multisplit`/`fakedsplit` требуют `tcp`, QUIC-стратегии —
-`udp`.
+(`quic_crypto`), `quic_block` (`force_tcp`), `fake_quic_initial`,
+`tls_ip_fragment` (TCP/IP-фрагментация ClientHello, экспериментально),
+`none` (`passthrough`). `multisplit`/`fakedsplit`/`tls_ip_fragment` требуют
+`tcp`, QUIC-стратегии — `udp`.
 
 ### Fakes и fooling
 
@@ -315,13 +316,15 @@ profile = youtube_alt11
 | `quic_crypto_reverse` | `false` | обратный порядок CRYPTO-фрагментов |
 | `session_freeze_after` | `0` (0..1e6) | после N пакетов вернуть поток ядру |
 | `frag_pos` | `24` (8..65535, кратно 8) | позиция фрагментации QUIC |
-| `frag_count` | `2` (реализовано только 2) | число фрагментов |
+| `frag_count` | `2` (реализовано только 2) | число фрагментов QUIC |
 | `frag_reverse` | `false` | обратный порядок фрагментов |
+| `frag_size` | `256` (24..1400, кратно 8) | размер L4-чанка для `tls_ip_fragment` |
 
 Экспериментальные/редкие: `quic_vn`, `quic_dcid_rotate`,
 `quic_fingerprint_rotate`, `quic_crypto_reverse`, `frag_*`,
-`data_escalate`, `tcp_ack_offset`, `ack_disorder`, `psh_disorder`,
-`badseq`, `split_extra_one`, inline-пайплайны. Меняйте их только осознанно.
+`tls_ip_fragment`, `data_escalate`, `tcp_ack_offset`, `ack_disorder`,
+`psh_disorder`, `badseq`, `split_extra_one`, inline-пайплайны. Меняйте их
+только осознанно.
 
 ## 4. Флаги CLI
 
@@ -571,6 +574,32 @@ profile = youtube_web_case
 
 Готовый файл — `etc/presets/youtube-case.conf` (копия `best.conf` + этот
 профиль/маршрут). `best.conf` по умолчанию `sni_mangle` **не включает**.
+
+**TCP/IP-фрагментация (экспериментально):**
+
+```ini
+[profile.tls_ipfrag]
+enabled = true
+filter_proto = tcp
+filter_ports = 443
+filter_l7 = tls
+strategy = tls_ip_fragment
+frag_size = 256
+frag_reverse = false
+replace_original = true
+on_verified = bypass
+on_rst = next
+on_timeout = bypass
+
+[route.tls_ipfrag]
+sni = soundcloud.com, *.googlevideo.com, youtube.com
+profile = tls_ipfrag
+```
+
+Готовый файл — `etc/presets/tls-ipfrag-test.conf`. Стратегия режет
+TCP-сегмент с ClientHello на IP-фрагменты; сервер собирает его обратно.
+Это не замена split/fake: если DPI умеет IP-reassembly или сеть/NAT режет
+фрагменты, эффекта не будет. Всегда имейте fallback `on_timeout=bypass`.
 
 ## 7. `sni_mangle = off|case`
 
