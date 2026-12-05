@@ -106,11 +106,33 @@ int main(void)
           "config: profile filter_proto");
     check(rv_config_apply_profile_override(&cfg, "p1.filter_ports=443") == 0,
           "config: profile filter_ports");
+    /* Add a UDP target too: the UDP reply rule must keep its small budget. */
+    check(rv_config_apply_profile_override(&cfg, "p1udp.enabled=true") == 0,
+          "config: udp profile enabled");
+    check(rv_config_apply_profile_override(
+              &cfg, "p1udp.filter_proto=udp") == 0,
+          "config: udp profile filter_proto");
+    check(rv_config_apply_profile_override(
+              &cfg, "p1udp.filter_ports=443") == 0,
+          "config: udp profile filter_ports");
 
     check(render(&cfg, 1, buf, sizeof(buf)) != NULL,
           "render: byte-cutoff ruleset");
     check(strstr(buf, "tcp sport { 443 }") != NULL,
           "render: port-filtered reply rule present");
+    /* TCP reply window: split-ClientHello ACKs must not consume the slots the
+     * ServerHello needs, so TCP gets 16 packets / 8192 bytes. */
+    check(strstr(buf, "tcp sport { 443 } ct reply packets < 16") != NULL,
+          "render: tcp reply packet window is 16");
+    check(strstr(buf, "tcp sport { 443 } ct reply packets < 16 "
+                      "ct reply bytes < 8192") != NULL,
+          "render: tcp reply byte window is 8192");
+    check(strstr(buf, "tcp sport { 443 } ct reply packets < 4") == NULL,
+          "render: old tcp reply window 4 is gone");
+    /* UDP must keep the tiny window (Discord voice / WebRTC media). */
+    check(strstr(buf, "udp sport { 443 } ct reply packets < 4 "
+                      "ct reply bytes < 2000") != NULL,
+          "render: udp reply window stays 4/2000");
     /* Byte cutoff must cover large Chrome/PQ ClientHellos; the old 2500 was
      * exactly the value that excluded them from NFQUEUE. */
     check(strstr(buf, "ct original bytes < 32768") != NULL,
@@ -124,8 +146,10 @@ int main(void)
     check(rv_capture_test_buf_size() >= rv_capture_test_snaplen() + 1024,
           "capture: NFQUEUE buffer has netlink headroom");
     check(render(&cfg, 0, buf, sizeof(buf)) != NULL &&
-              strstr(buf, "ct original bytes") == NULL,
-          "render: fallback ruleset drops the byte cutoff");
+              strstr(buf, "ct original bytes") == NULL &&
+              strstr(buf, "tcp sport { 443 } ct reply packets < 16")
+                  != NULL,
+          "render: fallback ruleset drops the byte cutoff but keeps TCP 16");
     check_icmp_queued(&cfg, 1);
     check_icmp_queued(&cfg, 0);
     rv_config_free(&cfg);
@@ -136,8 +160,8 @@ int main(void)
           "config: any-proto profile enabled");
     check(render(&cfg, 1, buf, sizeof(buf)) != NULL,
           "render: catch-all ruleset");
-    check(strstr(buf, "ct reply packets <") != NULL,
-          "render: catch-all reply rule present");
+    check(strstr(buf, "ct reply packets < 4 ct reply bytes < 2000") != NULL,
+          "render: catch-all reply window stays 4/2000");
     check_icmp_queued(&cfg, 1);
     rv_config_free(&cfg);
 

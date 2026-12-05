@@ -73,7 +73,18 @@
  * browser opens, which is what makes the machine feel slow when RawVeil runs.
  */
 #define RV_QUEUE_ORIGINAL_PACKETS 25
+/*
+ * Reply-direction budgets.  These are deliberately different for TCP and UDP:
+ * a multisplit/disorder ClientHello is emitted as 3-4 TCP segments, and the
+ * peer ACKs every one of them.  With the old 4-packet reply window those ACKs
+ * consumed all slots, so the ServerHello (5th+ reply) never reached the RX
+ * analyser: rx_server_hello/policy_verified_flows stayed 0, every flow died
+ * via "policy: timeout -> bypass".  TCP therefore needs a wider window.
+ * UDP (Discord voice/WebRTC media) keeps the small budget - pulling extra
+ * media datagrams through NFQUEUE is what broke voice before.
+ */
 #define RV_QUEUE_REPLY_PACKETS 4
+#define RV_QUEUE_TCP_REPLY_PACKETS 16
 /*
  * Byte cutoff: a connection only needs the slow path while its early handshake
  * bytes are on the wire.  The original 2500-byte limit dropped the whole flow
@@ -84,6 +95,7 @@
  */
 #define RV_QUEUE_ORIGINAL_BYTES 32768
 #define RV_QUEUE_REPLY_BYTES 2000
+#define RV_QUEUE_TCP_REPLY_BYTES 8192
 #define RV_TICK_MS 200
 /* External helpers (nft) must never hang start-up or shutdown. */
 #define RV_CHILD_TIMEOUT_MS 3000
@@ -483,16 +495,20 @@ static int build_ruleset(const rv_config *cfg, int queue_num, int intercept_dns,
     size_t off = 0;
     char byte_clause[64];
     char reply_clause[64];
+    char tcp_reply_clause[64];
 
     memset(&tcp, 0, sizeof(tcp));
     memset(&udp, 0, sizeof(udp));
     byte_clause[0] = '\0';
     reply_clause[0] = '\0';
+    tcp_reply_clause[0] = '\0';
     if (byte_cut) {
         (void)snprintf(byte_clause, sizeof(byte_clause),
                        "ct original bytes < %d ", RV_QUEUE_ORIGINAL_BYTES);
         (void)snprintf(reply_clause, sizeof(reply_clause),
                        "ct reply bytes < %d ", RV_QUEUE_REPLY_BYTES);
+        (void)snprintf(tcp_reply_clause, sizeof(tcp_reply_clause),
+                       "ct reply bytes < %d ", RV_QUEUE_TCP_REPLY_BYTES);
     }
     collect_target_ports(cfg, &tcp, &udp);
 
@@ -544,11 +560,15 @@ static int build_ruleset(const rv_config *cfg, int queue_num, int intercept_dns,
     }
     /*
      * Reply direction: only queue the responses to flows we actually handle.
-     * A catch-all "first 4 replies of every connection" pulled WebRTC media,
+     * A catch-all "first replies of every connection" pulled WebRTC media,
      * game traffic and other high-port UDP through userspace, which broke
      * Discord voice (stuck on "connecting to RTC") and added latency for
      * nothing.  When no port list is configured at all, keep the old catch-all
      * so "proto = any" configs still see their replies.
+     *
+     * TCP gets a wider window than UDP: every segment of a split ClientHello
+     * is ACKed separately, and the ServerHello must still be queued after
+     * those ACKs.  UDP keeps the tiny 4/2000 budget for voice/media.
      */
     if (clamp_mss && cfg->global.mss > 0 &&
         rs_append(buf, bufsz, &off,
@@ -568,8 +588,8 @@ static int build_ruleset(const rv_config *cfg, int queue_num, int intercept_dns,
             rs_append(buf, bufsz, &off,
                       "\t\tiifname != \"lo\" tcp sport { %s } ct reply "
                       "packets < %d %scounter queue num %d bypass\n",
-                      tcp.text, RV_QUEUE_REPLY_PACKETS, reply_clause,
-                      queue_num) < 0) {
+                      tcp.text, RV_QUEUE_TCP_REPLY_PACKETS,
+                      tcp_reply_clause, queue_num) < 0) {
             goto overflow;
         }
         if (udp.count > 0 &&
