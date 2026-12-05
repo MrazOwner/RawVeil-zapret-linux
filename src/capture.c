@@ -573,6 +573,23 @@ static int build_ruleset(const rv_config *cfg, int queue_num, int intercept_dns,
             goto overflow;
         }
     }
+    /*
+     * Auto-TTL calibration consumes ICMP/ICMPv6 Time Exceeded for the reply
+     * packets to its own TTL probes.  Those packets carry no ports, so the
+     * port-filtered reply rules above never match them (when any profile has
+     * filter_ports) and the catch-all would only cover the no-port configs.
+     * Queue exactly the Time Exceeded types explicitly, independently of the
+     * tcp/udp branch, so the RX analyser always sees them.  Both the
+     * byte-cutoff ruleset and the fallback go through this function.
+     */
+    if (rs_append(buf, bufsz, &off,
+                  "\t\tiifname != \"lo\" icmp type time-exceeded "
+                  "counter queue num %d bypass\n"
+                  "\t\tiifname != \"lo\" icmpv6 type time-exceeded "
+                  "counter queue num %d bypass\n",
+                  queue_num, queue_num) < 0) {
+        goto overflow;
+    }
     if (rs_append(buf, bufsz, &off, "\t}\n}\n") < 0) {
         goto overflow;
     }
@@ -1240,3 +1257,19 @@ int rv_capture_read(rv_capture *cap, struct rv_engine *engine, int timeout_ms)
 
 
 
+
+/*
+ * Test-only entry point: render the nftables ruleset into a buffer without
+ * touching the kernel.  Compiled only for tests/capture_ruleset_test.c via
+ * -DRV_CAPTURE_RULESET_TEST; the production build is unchanged.
+ */
+#if defined(RV_CAPTURE_RULESET_TEST) && defined(RV_HAVE_NFQUEUE)
+int rv_capture_test_render_ruleset(const rv_config *cfg, int queue_num,
+                                   int intercept_dns, int byte_cut,
+                                   int clamp_mss, char *buf, size_t bufsz,
+                                   char *err, size_t errlen)
+{
+    return build_ruleset(cfg, queue_num, intercept_dns, byte_cut, clamp_mss,
+                         buf, bufsz, err, errlen);
+}
+#endif

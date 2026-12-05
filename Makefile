@@ -45,6 +45,13 @@ $(MODE_MARKER): | $(BUILD)
 
 $(BUILD)/capture.o: $(MODE_MARKER)
 
+# Ruleset-renderer regression test: only exists with the NFQUEUE backend,
+# because build_ruleset() lives inside the RV_HAVE_NFQUEUE block.
+ifeq ($(NFQ_ENABLED),1)
+CAPTURE_RULESET_TEST_BIN := $(BUILD)/capture_ruleset_test
+CAPTURE_RULESET_TEST_RUN := ./$(BUILD)/capture_ruleset_test
+endif
+
 .PHONY: tui all clean debug test debug-test install probe check
 
 all: $(TARGET)
@@ -211,6 +218,21 @@ $(BUILD)/hostlist_test: tests/hostlist_test.c src/hostlist.c \
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/hostlist_test.c \
 	      src/hostlist.c src/log.c $(LDLIBS)
 
+ifeq ($(NFQ_ENABLED),1)
+$(BUILD)/capture_ruleset_test.o: src/capture.c include/capture.h \
+                                  include/config.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -DRV_CAPTURE_RULESET_TEST \
+	      -c src/capture.c -o $@
+
+$(BUILD)/capture_ruleset_test: tests/capture_ruleset_test.c \
+                               $(BUILD)/capture_ruleset_test.o \
+                               $(filter-out $(BUILD)/capture.o $(BUILD)/main.o,$(OBJ)) \
+                               | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ \
+	      tests/capture_ruleset_test.c $(BUILD)/capture_ruleset_test.o \
+	      $(filter-out $(BUILD)/capture.o $(BUILD)/main.o,$(OBJ)) $(LDLIBS)
+endif
+
 TEST_BINS := $(BUILD)/tls_test $(BUILD)/quic_test \
              $(BUILD)/dns_test $(BUILD)/dns_cache_test \
              $(BUILD)/doh_proxy_test $(BUILD)/route_test \
@@ -223,7 +245,8 @@ TEST_BINS := $(BUILD)/tls_test $(BUILD)/quic_test \
              $(BUILD)/dataphase_engine_test \
              $(BUILD)/quic_vn_test $(BUILD)/quic_rfc_test \
              $(BUILD)/fuzz_test \
-             $(BUILD)/fake_blob_test $(BUILD)/split_plan_test
+             $(BUILD)/fake_blob_test $(BUILD)/split_plan_test \
+             $(CAPTURE_RULESET_TEST_BIN)
 
 test: $(TEST_BINS) $(TARGET)
 	./$(BUILD)/tls_test
@@ -250,6 +273,7 @@ test: $(TEST_BINS) $(TARGET)
 	./$(BUILD)/dataphase_engine_test
 	./$(BUILD)/fake_blob_test
 	./$(BUILD)/split_plan_test
+	$(CAPTURE_RULESET_TEST_RUN)
 	./$(TARGET) grab-hello www.wikipedia.org -o $(BUILD)/grab-hello.bin
 	@test -s $(BUILD)/grab-hello.bin
 	./tests/smoke_test.sh
