@@ -25,6 +25,11 @@ static void put16(uint8_t *p, uint16_t v)
     p[1] = (uint8_t)(v & 0xffu);
 }
 
+static uint16_t get16(const uint8_t *p)
+{
+    return (uint16_t)(((uint16_t)p[0] << 8) | p[1]);
+}
+
 static void put24(uint8_t *p, size_t v)
 {
     p[0] = (uint8_t)((v >> 16) & 0xffu);
@@ -552,6 +557,155 @@ int main(void)
                       "youtube-case.conf: route picks youtube_web_case");
             } else {
                 check(0, "youtube-case.conf: route test frame parses");
+            }
+            rv_engine_destroy(yeng);
+        }
+        rv_config_free(&ycfg);
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Experimental tls_ip_fragment (TCP/IP fragmentation of ClientHello).  */
+    /* ------------------------------------------------------------------ */
+    {
+        rv_compiled_profile *ipf = find_profile_by_name(engine, "ipfrag");
+        rv_flow_key ikey;
+        rv_tracker_view iview;
+        static char long_host[201];
+        size_t i2;
+
+        for (i2 = 0; i2 < sizeof(long_host) - 1; i2++) {
+            long_host[i2] = (char)('a' + (i2 % 26));
+        }
+        long_host[sizeof(long_host) - 1] = '\0';
+
+        check(ipf != NULL && ipf->strategy == RV_STRATEGY_TLS_IP_FRAGMENT &&
+                  ipf->frag_size == 256,
+              "config: strategy tls_ip_fragment and frag_size parsed");
+
+        hello_len = build_client_hello(hello, sizeof(hello), long_host);
+        frame_len = make_tcp_frame(frame, 443, hello, hello_len, 11000, 12000);
+        check(rv_packet_parse(&pkt, frame, frame_len) == 1,
+              "ipfrag: parse big ClientHello frame");
+        memset(&iview, 0, sizeof(iview));
+        iview.profile_index = -1;
+        fill_flow_key(&ikey, &pkt);
+        engine->tx_count = 0;
+        check(ipf != NULL &&
+                  apply_tcp_strategy(engine, ipf, &ikey, &iview, frame,
+                                     frame_len, &pkt) == 1 &&
+                  engine->tx_count == 2,
+              "ipfrag: ClientHello emitted as two IP fragments");
+        if (engine->tx_count == 2) {
+            const uint8_t *f0 = engine->tx_frames[0].data;
+            const uint8_t *f1 = engine->tx_frames[1].data;
+            size_t l0 = engine->tx_frames[0].len;
+            size_t l1 = engine->tx_frames[1].len;
+
+            check(l0 == 20 + 256 && l1 > 20 && l1 < l0 &&
+                      (f0[0] >> 4) == 4 && f0[9] == 6 && f1[9] == 6 &&
+                      get16(f0 + 4) == get16(f1 + 4) &&
+                      (get16(f0 + 6) & 0x2000u) != 0 &&
+                      (get16(f0 + 6) & 0x1fffu) == 0 &&
+                      (get16(f1 + 6) & 0x2000u) == 0 &&
+                      (get16(f1 + 6) & 0x1fffu) == 32,
+                  "ipfrag: fragment IP fields/MF/offset");
+        }
+        engine->tx_count = 0;
+    }
+
+    {
+        /* frag_size validation + TCP-only enforcement. */
+        static const char bad_size_path[] =
+            "/tmp/rawveil-engine-test-bad-frag-size.conf";
+        static const char bad_proto_path[] =
+            "/tmp/rawveil-engine-test-bad-frag-proto.conf";
+        rv_config bad;
+        FILE *fp;
+
+        fp = fopen(bad_size_path, "w");
+        if (fp != NULL) {
+            (void)fputs("[global]\ninterface = lo\n"
+                        "[profile.bad]\nenabled = true\n"
+                        "filter_proto = tcp\nfilter_ports = 443\n"
+                        "filter_l7 = tls\nstrategy = tls_ip_fragment\n"
+                        "frag_size = 250\n", fp);
+            fclose(fp);
+        }
+        rv_config_defaults(&bad);
+        check(rv_config_load(&bad, bad_size_path, 1) == 0,
+              "ipfrag: config with frag_size=250 loads");
+        check(rv_engine_create_offline(&bad, ".", err, sizeof(err)) == NULL,
+              "ipfrag: non-multiple-of-8 frag_size rejected");
+        rv_config_free(&bad);
+        (void)remove(bad_size_path);
+
+        fp = fopen(bad_proto_path, "w");
+        if (fp != NULL) {
+            (void)fputs("[global]\ninterface = lo\n"
+                        "[profile.bad]\nenabled = true\n"
+                        "filter_proto = udp\nfilter_ports = 443\n"
+                        "filter_l7 = quic_initial\n"
+                        "strategy = tls_ip_fragment\nfrag_size = 256\n",
+                        fp);
+            fclose(fp);
+        }
+        rv_config_defaults(&bad);
+        check(rv_config_load(&bad, bad_proto_path, 1) == 0,
+              "ipfrag: UDP config loads");
+        check(rv_engine_create_offline(&bad, ".", err, sizeof(err)) == NULL,
+              "ipfrag: UDP profile rejected (TCP-only)");
+        rv_config_free(&bad);
+        (void)remove(bad_proto_path);
+    }
+
+    {
+        /* The experimental preset must load/compile offline and route
+         * soundcloud.com/youtube.com to the tls_ipfrag profile. */
+        rv_config ycfg;
+        rv_engine *yeng;
+        rv_compiled_profile *ipf;
+        rv_compiled_profile *picked;
+        char yerr[256];
+        int l7;
+
+        rv_config_defaults(&ycfg);
+        check(rv_config_load(&ycfg, "etc/presets/tls-ipfrag-test.conf", 1) == 0 &&
+                  rv_config_validate(&ycfg) == 0,
+              "ipfrag preset: loads/validates offline");
+        yeng = rv_engine_create_offline(&ycfg, "etc/presets", yerr,
+                                        sizeof(yerr));
+        check(yeng != NULL, "ipfrag preset: offline engine compiles");
+        if (yeng != NULL) {
+            ipf = find_profile_by_name(yeng, "tls_ipfrag");
+            check(ipf != NULL &&
+                      ipf->strategy == RV_STRATEGY_TLS_IP_FRAGMENT &&
+                      ipf->frag_size == 256,
+                  "ipfrag preset: profile strategy/frag_size");
+            hello_len = build_client_hello(hello, sizeof(hello),
+                                           "soundcloud.com");
+            frame_len = make_tcp_frame(frame, 443, hello, hello_len,
+                                       13000, 14000);
+            if (rv_packet_parse(&pkt, frame, frame_len) == 1) {
+                l7 = (int)detect_packet_l7(&pkt, frame, NULL, 0);
+                picked = find_profile(yeng, &pkt, NULL, (unsigned)l7,
+                                      "soundcloud.com");
+                check(ipf != NULL && picked == ipf,
+                      "ipfrag preset: route picks tls_ipfrag");
+                hello_len = build_client_hello(hello, sizeof(hello),
+                                               "r1---sn.googlevideo.com");
+                frame_len = make_tcp_frame(frame, 443, hello, hello_len,
+                                           15000, 16000);
+                if (rv_packet_parse(&pkt, frame, frame_len) == 1) {
+                    l7 = (int)detect_packet_l7(&pkt, frame, NULL, 0);
+                    picked = find_profile(yeng, &pkt, NULL, (unsigned)l7,
+                                          "r1---sn.googlevideo.com");
+                    check(ipf != NULL && picked == ipf,
+                          "ipfrag preset: wildcard googlevideo route");
+                } else {
+                    check(0, "ipfrag preset: wildcard frame parses");
+                }
+            } else {
+                check(0, "ipfrag preset: route test frame parses");
             }
             rv_engine_destroy(yeng);
         }

@@ -301,6 +301,8 @@ int parse_strategy_name(const char *name, rv_strategy_kind *out)
         *out = RV_STRATEGY_QUIC_CRYPTO_SPLIT;
     } else if (strcasecmp(name, "hostfakesplit") == 0) {
         *out = RV_STRATEGY_HOSTFAKESPLIT;
+    } else if (strcasecmp(name, "tls_ip_fragment") == 0) {
+        *out = RV_STRATEGY_TLS_IP_FRAGMENT;
     } else {
         return -1;
     }
@@ -906,6 +908,8 @@ int compile_one_profile(rv_engine *engine, const rv_config *cfg,
                            2, 8, &profile->frag_count) < 0 ||
         profile_bool_strict(cfg, src->name, "frag_reverse", 0,
                             &profile->frag_reverse) < 0 ||
+        profile_int_strict(cfg, src->name, "frag_size", 256, 10,
+                           8, 1400, &profile->frag_size) < 0 ||
         profile_int_strict(cfg, src->name, "stage", 1, 10,
                            1, 1000, &profile->stage) < 0 ||
         profile_int_strict(cfg, src->name, "timeout_ms", 2000, 10,
@@ -1337,6 +1341,17 @@ int compile_one_profile(rv_engine *engine, const rv_config *cfg,
             return -1;
         }
     }
+    if (profile->frag_size % 8 != 0) {
+        LOG_ERROR("profile '%s': frag_size must be a multiple of 8",
+                  src->name);
+        return -1;
+    }
+    if (profile->strategy == RV_STRATEGY_TLS_IP_FRAGMENT &&
+        profile->frag_size < 24) {
+        LOG_ERROR("profile '%s': tls_ip_fragment needs frag_size >= 24",
+                  src->name);
+        return -1;
+    }
 
     if (profile->split_pos < 0 || profile->split_pos > 65535 ||
         profile->seqovl < 0 || profile->seqovl > 65535) {
@@ -1365,7 +1380,8 @@ int compile_one_profile(rv_engine *engine, const rv_config *cfg,
         return -1;
     }
     if ((profile->strategy == RV_STRATEGY_MULTISPLIT ||
-         profile->strategy == RV_STRATEGY_FAKEDSPLIT) &&
+         profile->strategy == RV_STRATEGY_FAKEDSPLIT ||
+         profile->strategy == RV_STRATEGY_TLS_IP_FRAGMENT) &&
         profile->proto != IPPROTO_TCP) {
         LOG_ERROR("profile '%s': %s requires filter_proto=tcp",
                   src->name, strategy_name);
@@ -1382,7 +1398,8 @@ int compile_one_profile(rv_engine *engine, const rv_config *cfg,
         return -1;
     }
     if ((profile->strategy == RV_STRATEGY_MULTISPLIT ||
-         profile->strategy == RV_STRATEGY_FAKEDSPLIT) &&
+         profile->strategy == RV_STRATEGY_FAKEDSPLIT ||
+         profile->strategy == RV_STRATEGY_TLS_IP_FRAGMENT) &&
         profile->proto == IPPROTO_UDP) {
         LOG_ERROR("profile '%s': %s requires a TCP profile",
                   src->name, strategy_name);
@@ -2587,6 +2604,8 @@ const char *strategy_name_of(rv_strategy_kind kind)
         return "quic_crypto_split";
     case RV_STRATEGY_HOSTFAKESPLIT:
         return "hostfakesplit";
+    case RV_STRATEGY_TLS_IP_FRAGMENT:
+        return "tls_ip_fragment";
     case RV_STRATEGY_NONE:
         return "none";
     default:
@@ -2694,6 +2713,28 @@ int apply_tcp_strategy(rv_engine *engine, rv_compiled_profile *profile,
             LOG_DEBUG("profile '%s': SNI case-mangled to '%s' (seed=%08x)",
                       profile->name, tls.has_sni ? tls.sni : "?", seed);
         }
+    }
+
+    /*
+     * Experimental tls_ip_fragment: replace the TCP segment with IP fragments
+     * of the complete, checksummed segment.  Do it before any fake/split
+     * action; on success the fragments are the only emission (return 1), on
+     * failure fall through so the original is sent unfragmented later.
+     * Retransmissions are fragmented again (tracking is not marked handled),
+     * otherwise a retransmitted ClientHello would leak in one piece.
+     */
+    if (profile->strategy == RV_STRATEGY_TLS_IP_FRAGMENT && target) {
+        if (send_tcp_ip_fragments(engine, profile, frame, frame_len, pkt) == 0) {
+            engine->stats.strategy_packets++;
+            LOG_INFO("strategy tls_ip_fragment profile=%s: ClientHello split "
+                     "into %d-byte IP fragments%s", profile->name,
+                     profile->frag_size,
+                     profile->frag_reverse ? " (reverse order)" : "");
+            return 1;
+        }
+        LOG_WARN("profile '%s': tls_ip_fragment failed, sending the original "
+                 "unfragmented", profile->name);
+        engine->tx_count = 0;
     }
 
     if (target && !view->handled) {
@@ -2953,6 +2994,9 @@ int apply_tcp_strategy(rv_engine *engine, rv_compiled_profile *profile,
             }
             break;
         case RV_STRATEGY_NONE:
+        case RV_STRATEGY_TLS_IP_FRAGMENT:
+            /* tls_ip_fragment is handled above; reaching here means its
+             * build failed and the original should be sent unfragmented. */
             action = 0;
             break;
         case RV_STRATEGY_HOSTFAKESPLIT:

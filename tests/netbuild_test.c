@@ -472,6 +472,110 @@ int main(void)
         }
     }
 
+    {
+        /*
+         * Experimental tls_ip_fragment: split a complete TCP L3 frame with a
+         * 600-byte payload into 256-byte IP fragments (3 fragments: 256, 256,
+         * 108 bytes of L4).  All fragments must share one IP ID, carry the
+         * right MF/offset fields, and reassemble to the original L4 bytes with
+         * the original (full-segment) TCP checksum.
+         */
+        uint8_t big_orig[14 + 20 + 20 + 600];
+        uint8_t payload[600];
+        uint8_t full[1024];
+        uint8_t frags[4096];
+        uint8_t reassembled[620];
+        uint8_t *ip = big_orig + 14;
+        uint8_t *tcp = ip + 20;
+        size_t lens[8];
+        size_t full_len = 0;
+        size_t count = 0;
+        size_t i;
+
+        for (i = 0; i < sizeof(payload); i++) {
+            payload[i] = (uint8_t)(i * 7u + 1u);
+        }
+        memset(big_orig, 0, sizeof(big_orig));
+        set16(big_orig + 12, 0x0800);
+        ip[0] = 0x45;
+        set16(ip + 2, (uint16_t)(20 + 20 + sizeof(payload)));
+        set16(ip + 4, 0x2222);
+        ip[8] = 64;
+        ip[9] = 6;
+        ip[12] = 10;
+        ip[15] = 1;
+        ip[16] = 1;
+        ip[19] = 2;
+        set16(tcp, 40000);
+        set16(tcp + 2, 443);
+        set32(tcp + 4, 1000);
+        set32(tcp + 8, 2000);
+        tcp[12] = 5 << 4;
+        tcp[13] = 0x18;
+        memcpy(tcp + 20, payload, sizeof(payload));
+
+        if (rv_packet_parse(&pkt, big_orig, sizeof(big_orig)) != 1) {
+            printf("FAIL: parse big TCP frame for IP fragmentation\n");
+            failures++;
+        } else if (rv_build_tcp_l3(big_orig, sizeof(big_orig), &pkt,
+                                   1000, 2000, 0x18,
+                                   payload, sizeof(payload), 0,
+                                   full, sizeof(full), &full_len) < 0 ||
+                   full_len != 20 + 20 + sizeof(payload) ||
+                   !verify_ipv4_tcp_l3(full, full_len, payload,
+                                       sizeof(payload))) {
+            printf("FAIL: build full TCP L3 for IP fragmentation\n");
+            failures++;
+        } else if (rv_build_ip_fragments(full, full_len, &pkt, 256, 0x1234,
+                                         0, frags, sizeof(frags), lens, 8,
+                                         &count) < 0 ||
+                   count != 3 || lens[0] != 20 + 256 ||
+                   lens[1] != 20 + 256 || lens[2] != 20 + 108) {
+            printf("FAIL: IP fragmentation count/sizes (600-byte payload)\n");
+            failures++;
+        } else {
+            const size_t off_units[3] = { 0, 32, 64 };
+            size_t cursor = 0;
+
+            for (i = 0; i < count; i++) {
+                const uint8_t *f = frags + cursor;
+
+                if (get16(f + 4) != 0x1234u ||
+                    (get16(f + 6) & 0x1fffu) != off_units[i] ||
+                    rv_ip_checksum(f, 20) != 0 ||
+                    (i + 1 < count
+                         ? (get16(f + 6) & 0x2000u) == 0
+                         : (get16(f + 6) & 0x2000u) != 0)) {
+                    printf("FAIL: IP fragment %zu id/offset/MF/checksum\n", i);
+                    failures++;
+                    break;
+                }
+                memcpy(reassembled + i * 256u, f + 20, lens[i] - 20u);
+                cursor += lens[i];
+            }
+            if (i == count) {
+                if (memcmp(reassembled, full + 20, sizeof(reassembled)) != 0 ||
+                    !verify_ipv4_tcp_l3(full, full_len, payload,
+                                        sizeof(payload))) {
+                    printf("FAIL: IP fragments do not reassemble to the TCP "
+                           "segment\n");
+                    failures++;
+                }
+            }
+            if (rv_build_ip_fragments(full, full_len, &pkt, 256, 0x4321, 1,
+                                      frags, sizeof(frags), lens, 8,
+                                      &count) < 0 ||
+                count != 3 ||
+                (get16(frags + 6) & 0x1fffu) != 64 ||
+                (get16(frags + 6) & 0x2000u) != 0 ||
+                (get16(frags + lens[0] + 6u) & 0x1fffu) != 32 ||
+                (get16(frags + lens[0] + 6u) & 0x2000u) == 0) {
+                printf("FAIL: reverse IP fragment emission order\n");
+                failures++;
+            }
+        }
+    }
+
     if (failures != 0) {
         printf("%d netbuild test(s) failed\n", failures);
         return 1;

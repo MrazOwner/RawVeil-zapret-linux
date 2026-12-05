@@ -31,6 +31,21 @@ int rv_build_ip_fragment_l3(const uint8_t *full_l3, size_t full_len,
                             uint8_t *out, size_t outsz, size_t *outlen);
 
 /*
+ * Split the L4 part of a complete L3 frame into IP fragments of frag_size
+ * bytes (must be a multiple of 8, >= 24, <= 1400).  All fragments share
+ * fragment_id; every fragment except the last has MF set.  The fragments are
+ * written back-to-back into `out`; their lengths are stored in frag_lens.
+ * With reverse != 0 fragments are emitted in reverse offset order (still with
+ * correct MF/offset fields).  Returns 0 or -1.
+ */
+int rv_build_ip_fragments(const uint8_t *full_l3, size_t full_len,
+                          const rv_packet *pkt, size_t frag_size,
+                          uint32_t fragment_id, int reverse,
+                          uint8_t *out, size_t outsz,
+                          size_t *frag_lens, size_t max_frags,
+                          size_t *frag_count);
+
+/*
  * Append a TCP MD5-signature option (kind 19, length 18, dummy digest) and
  * recompute IP/TCP checksums.  Used by the fake-packet "fooling=md5sig"
  * mode: DPI parsers often fail on the option while the real server rejects

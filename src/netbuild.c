@@ -623,5 +623,53 @@ int rv_build_ip_fragment_l3(const uint8_t *full_l3, size_t full_len,
     return 0;
 }
 
+int rv_build_ip_fragments(const uint8_t *full_l3, size_t full_len,
+                          const rv_packet *pkt, size_t frag_size,
+                          uint32_t fragment_id, int reverse,
+                          uint8_t *out, size_t outsz,
+                          size_t *frag_lens, size_t max_frags,
+                          size_t *frag_count)
+{
+    size_t l4_len;
+    size_t count;
+    size_t cursor = 0;
+    size_t i;
+
+    if (full_l3 == NULL || pkt == NULL || out == NULL || frag_lens == NULL ||
+        frag_count == NULL || max_frags == 0 || pkt->l3_hdr_len == 0 ||
+        pkt->l3_hdr_len >= full_len || frag_size < 24 || frag_size > 1400 ||
+        frag_size % 8u != 0) {
+        return -1;
+    }
+    l4_len = full_len - pkt->l3_hdr_len;
+    if (l4_len <= frag_size) {
+        return -1;
+    }
+    count = (l4_len + frag_size - 1u) / frag_size;
+    if (count < 2 || count > max_frags) {
+        return -1;
+    }
+    for (i = 0; i < count; i++) {
+        size_t idx = reverse ? count - 1u - i : i;
+        size_t offset = idx * frag_size;
+        size_t len = frag_size;
+        size_t frag_len = 0;
+
+        if (offset + len > l4_len) {
+            len = l4_len - offset;
+        }
+        if (rv_build_ip_fragment_l3(full_l3, full_len, pkt, offset, len,
+                                    idx + 1u != count, fragment_id,
+                                    out + cursor, outsz - cursor,
+                                    &frag_len) < 0) {
+            return -1;
+        }
+        cursor += frag_len;
+        frag_lens[i] = frag_len;
+    }
+    *frag_count = count;
+    return 0;
+}
+
 
 

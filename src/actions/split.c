@@ -3,7 +3,103 @@
 
 #include "actions_internal.h"
 
+#include <time.h>
 
+
+
+/*
+ * Experimental tls_ip_fragment: rebuild the complete TCP segment (with a full,
+ * valid TCP checksum) and split its L4 part into IP fragments.  The server
+ * reassembles IP -> TCP -> TLS normally while a DPI that reassembles TCP but
+ * not IP fragments never sees the ClientHello.  The fragments replace the
+ * original; any failure clears the partial TX batch and returns -1 so the
+ * caller falls back to the normal, unfragmented original (never a drop).
+ */
+int send_tcp_ip_fragments(rv_engine *engine,
+                          const rv_compiled_profile *profile,
+                          const uint8_t *frame, size_t frame_len,
+                          const rv_packet *pkt)
+{
+    uint8_t *full;
+    uint8_t *frags;
+    size_t full_len = 0;
+    size_t frag_count = 0;
+    size_t frag_lens[RV_MAX_TX_BATCH];
+    size_t cursor = 0;
+    size_t l4_len;
+    uint32_t id;
+    size_t i;
+
+    if (engine == NULL || profile == NULL || frame == NULL || pkt == NULL ||
+        profile->frag_size < 24 || profile->frag_size > 1400 ||
+        profile->frag_size % 8 != 0) {
+        return -1;
+    }
+    l4_len = pkt->l4_hdr_len + pkt->payload_len;
+    if (pkt->payload_len == 0 || l4_len <= (size_t)profile->frag_size) {
+        return -1;
+    }
+    full = malloc(RV_MAX_FRAME);
+    frags = malloc(RV_MAX_FRAME);
+    if (full == NULL || frags == NULL) {
+        free(full);
+        free(frags);
+        return -1;
+    }
+    if (rv_build_tcp_l3(frame, frame_len, pkt, pkt->tcp_seq, pkt->tcp_ack,
+                        pkt->tcp_flags, frame + pkt->payload_off,
+                        pkt->payload_len, 0, full, RV_MAX_FRAME,
+                        &full_len) < 0) {
+        free(full);
+        free(frags);
+        return -1;
+    }
+    /* One random IP ID for the whole datagram (16-bit for IPv4, 32-bit for
+     * IPv6); a fresh value per attempt avoids a stable stack-like ID.  Seed
+     * once per process so different runs do not use the same ID sequence. */
+    {
+        static int seeded;
+
+        if (!seeded) {
+            srand((unsigned)time(NULL) ^ (unsigned)getpid());
+            seeded = 1;
+        }
+    }
+    id = (uint32_t)rand();
+    if (pkt->family == AF_INET) {
+        id &= 0xffffu;
+        if (id == 0) {
+            id = 0x4a4au;
+        }
+    } else if (pkt->family == AF_INET6 && id == 0) {
+        id = 0x4a4a4a4au;
+    }
+    if (rv_build_ip_fragments(full, full_len, pkt, (size_t)profile->frag_size,
+                              id, profile->frag_reverse, frags,
+                              RV_MAX_FRAME, frag_lens, RV_MAX_TX_BATCH,
+                              &frag_count) < 0) {
+        free(full);
+        free(frags);
+        return -1;
+    }
+    for (i = 0; i < frag_count; i++) {
+        if (tx_add_l3(engine, frags + cursor, frag_lens[i]) < 0) {
+            engine->tx_count = 0; /* discard the partial fragment batch */
+            free(full);
+            free(frags);
+            return -1;
+        }
+        cursor += frag_lens[i];
+    }
+    free(full);
+    free(frags);
+    engine->stats.fragmented_packets++;
+    LOG_DEBUG("profile '%s': split TCP L4 (%zu bytes) into %zu IP fragments "
+              "of %d bytes (id=%u%s)", profile->name, l4_len, frag_count,
+              profile->frag_size, id,
+              profile->frag_reverse ? ", reverse" : "");
+    return 0;
+}
 
 int build_tcp_plan(const rv_compiled_profile *profile, size_t split_pos,
                           size_t payload_len, rv_tcp_plan *plan)

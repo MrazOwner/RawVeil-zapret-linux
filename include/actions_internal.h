@@ -63,7 +63,8 @@ typedef enum rv_strategy_kind {
     RV_STRATEGY_QUIC_BLOCK,
     RV_STRATEGY_QUIC_FRAGMENT,
     RV_STRATEGY_QUIC_CRYPTO_SPLIT,
-    RV_STRATEGY_HOSTFAKESPLIT
+    RV_STRATEGY_HOSTFAKESPLIT,
+    RV_STRATEGY_TLS_IP_FRAGMENT
 } rv_strategy_kind;
 
 /*
@@ -159,6 +160,7 @@ typedef struct rv_compiled_profile {
     int frag_pos;
     int frag_count;
     int frag_reverse;
+    int frag_size;             /* tls_ip_fragment L4 chunk size (bytes)  */
     int split_sni_mode;        /* 0=off, 1=before, 2=middle, 3=after */
     /* Comma-separated absolute/SNI-relative split markers (alt11):
      * "N, sld, sld+N, endhost, endhost-N, midsld".  Empty = use split_pos. */
@@ -517,6 +519,11 @@ int send_udp_fragments(rv_engine *engine,
                               const rv_compiled_profile *profile,
                               const uint8_t *frame, size_t frame_len,
                               const rv_packet *pkt);
+/* Experimental tls_ip_fragment: split the real TCP segment into IP fragments. */
+int send_tcp_ip_fragments(rv_engine *engine,
+                          const rv_compiled_profile *profile,
+                          const uint8_t *frame, size_t frame_len,
+                          const rv_packet *pkt);
 /* Fake-SNI auto-selection (engine marks candidates on RX). */
 const char *rv_fake_sni_pick(size_t index, int auto_mode);
 void rv_fake_sni_mark(size_t index, int ok);
