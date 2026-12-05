@@ -95,6 +95,29 @@ EOF
     echo "basic CLI/config tests passed"
 }
 
+run_asset_tests() {
+    # Cheap, non-root: repository assets referenced by install.sh, README and
+    # tools/soak.sh must exist after the stabilization restore (bdd1d05 moved
+    # them into etc/archive by mistake).
+    for asset in etc/rawveil.conf etc/presets/youtube.conf; do
+        [ -f "$ROOT/$asset" ] ||
+            fail "missing required asset: $asset"
+    done
+    [ -d "$ROOT/etc/lists" ] || fail "missing required directory: etc/lists"
+
+    # Every "lists = lists/..." in the default config (relative to the config
+    # directory) must resolve next to it.
+    for rel in $(sed -n \
+            's/^[[:space:]]*lists[[:space:]]*=[[:space:]]*\([^[:space:]]*\).*/\1/p' \
+            "$ROOT/etc/rawveil.conf"); do
+        [ -f "$ROOT/etc/$rel" ] ||
+            fail "missing list file: etc/$rel (from etc/rawveil.conf)"
+    done
+
+    echo "asset/config presence tests passed"
+}
+
 run_basic_tests
+run_asset_tests
 
 echo "NOTE: nftables/NFQUEUE capture needs root; run it manually with sudo"
