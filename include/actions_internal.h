@@ -160,6 +160,9 @@ typedef struct rv_compiled_profile {
     int frag_count;
     int frag_reverse;
     int split_sni_mode;        /* 0=off, 1=before, 2=middle, 3=after */
+    /* Comma-separated absolute/SNI-relative split markers (alt11):
+     * "N, sld, sld+N, endhost, endhost-N, midsld".  Empty = use split_pos. */
+    char split_positions[RV_MAX_FILTER_SNI];
     /* Bypass policy (scenario stage). */
     int stage;
     int timeout_ms;
@@ -180,6 +183,9 @@ typedef struct rv_compiled_profile {
      * on the same packet.  Empty = ordinary single-strategy profile. */
     int step_idx[RV_MAX_STEPS];
     size_t step_count;
+    /* Set when the profile is only used as a pipeline step: such profiles are
+     * never selected by the matcher, only executed in order by their pipeline. */
+    int is_step;
     unsigned udp_pad_min;      /* pad fake UDP datagrams up to this size  */
     unsigned udp_pad_max;      /* ... and at most this size (0 = off)     */
     int fake_sni_rotate;
@@ -472,6 +478,24 @@ int send_tcp_splits(rv_engine *engine,
                            const uint8_t *frame, size_t frame_len,
                            const rv_packet *pkt);
 size_t sni_midsld_offset(const char *host);
+/* ALT11 explicit split positions: markers resolved against the parsed SNI. */
+size_t sni_sld_offset(const char *host);
+int resolve_split_positions(const rv_compiled_profile *profile,
+                            const rv_tls_info *tls, size_t payload_len,
+                            size_t *out, size_t max);
+int build_tcp_plan_positions(const rv_compiled_profile *profile,
+                             const size_t *positions, size_t n,
+                             size_t payload_len, rv_tcp_plan *plan);
+int send_tcp_splits_positions(rv_engine *engine,
+                              const rv_compiled_profile *profile,
+                              const size_t *positions, size_t n,
+                              const uint8_t *frame, size_t frame_len,
+                              const rv_packet *pkt);
+/* Execute one ordered pipeline step (no original packet, no handled flag). */
+int apply_tcp_pipeline_step(rv_engine *engine, rv_compiled_profile *profile,
+                            const rv_flow_key *key, rv_tracker_view *view,
+                            const uint8_t *frame, size_t frame_len,
+                            const rv_packet *pkt);
 int apply_tcp_strategy(rv_engine *engine, rv_compiled_profile *profile,
                               const rv_flow_key *key, rv_tracker_view *view,
                               const uint8_t *frame, size_t frame_len,

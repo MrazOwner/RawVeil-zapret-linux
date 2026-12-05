@@ -1110,6 +1110,8 @@ int compile_one_profile(rv_engine *engine, const rv_config *cfg,
                profile_str(cfg, src->name, "fake_sni", ""));
     rv_strlcpy(profile->seqovl_sni, sizeof(profile->seqovl_sni),
                profile_str(cfg, src->name, "seqovl_sni", ""));
+    rv_strlcpy(profile->split_positions, sizeof(profile->split_positions),
+               profile_str(cfg, src->name, "split_positions", ""));
 
     if ((profile->split_sni_mode != 0 || profile->fake_sni[0] != '\0') &&
         (profile->strategy == RV_STRATEGY_QUIC_BLOCK ||
@@ -1437,6 +1439,9 @@ static int resolve_pipeline_steps(rv_engine *engine, const rv_config *cfg)
 {
     size_t i;
 
+    for (i = 0; i < engine->profile_count; i++) {
+        engine->profiles[i].is_step = 0;
+    }
     for (i = 0; i < cfg->profile_count; i++) {
         const rv_profile *src = &cfg->profiles[i];
         rv_compiled_profile *prof = find_profile_by_name(engine, src->name);
@@ -1463,6 +1468,7 @@ static int resolve_pipeline_steps(rv_engine *engine, const rv_config *cfg)
             for (k = 0; k < engine->profile_count; k++) {
                 if (target == &engine->profiles[k] && n < RV_MAX_STEPS) {
                     prof->step_idx[n++] = (int)k;
+                    engine->profiles[k].is_step = 1;
                 }
             }
         }
@@ -2024,6 +2030,11 @@ int profile_matches(const rv_compiled_profile *profile,
                            const rv_packet *pkt, unsigned l7,
                            const char *sni)
 {
+    if (profile->is_step) {
+        /* Pipeline steps run in order under their pipeline, never on their
+         * own: otherwise a step profile would also match and shadow it. */
+        return 0;
+    }
     if (profile->proto != 0 && profile->proto != pkt->proto) {
         return 0;
     }
@@ -3915,7 +3926,7 @@ rv_flow_disposition rv_engine_on_packet(rv_engine *engine,
 
             action = 0;
             for (si = 0; si < profile->step_count; si++) {
-                int one = apply_tcp_strategy(
+                int one = apply_tcp_pipeline_step(
                     engine, &engine->profiles[profile->step_idx[si]],
                     &key, &view, frame, frame_len, pkt);
 
@@ -3926,6 +3937,14 @@ rv_flow_disposition rv_engine_on_packet(rv_engine *engine,
                 if (one > action) {
                     action = one;
                 }
+            }
+            if (action > 0) {
+                /* The pipeline is one logical action: mark the flow handled
+                 * once, after every step had a chance to emit its frames. */
+                rv_tracker_set_flags(engine->tracker, &key, 1, 0);
+                engine->stats.strategy_packets++;
+                LOG_INFO("pipeline %s: %zu step(s) applied to first "
+                         "ClientHello", profile->name, profile->step_count);
             }
         } else {
             action = apply_tcp_strategy(engine, profile, &key, &view,

@@ -113,6 +113,51 @@ static size_t build_test_udp_frame(uint8_t *frame, size_t cap,
     return total;
 }
 
+/* Synthetic Ethernet + IPv4 + TCP frame with an arbitrary payload. */
+static size_t build_tcp_payload_frame(uint8_t *frame, size_t cap,
+                                      const uint8_t *payload,
+                                      size_t payload_len)
+{
+    const size_t l2 = 14, l3 = 20, l4 = 20;
+    const size_t total = l2 + l3 + l4 + payload_len;
+    const size_t tcp = l2 + l3;
+    size_t i;
+
+    if (total > cap) {
+        return 0;
+    }
+    memset(frame, 0, cap);
+    frame[12] = 0x08;
+    frame[13] = 0x00;
+    frame[l2] = 0x45;
+    frame[l2 + 2] = (uint8_t)((l3 + l4 + payload_len) >> 8);
+    frame[l2 + 3] = (uint8_t)(l3 + l4 + payload_len);
+    frame[l2 + 8] = 64;
+    frame[l2 + 9] = IPPROTO_TCP;
+    frame[l2 + 12] = 10;
+    frame[l2 + 15] = 1;
+    frame[l2 + 16] = 10;
+    frame[l2 + 19] = 2;
+    frame[tcp] = 0x30;
+    frame[tcp + 1] = 0x39; /* sport 12345 */
+    frame[tcp + 2] = 0x01;
+    frame[tcp + 3] = 0xbb; /* dport 443 */
+    frame[tcp + 4] = 0;    /* seq = 0x000003e8 */
+    frame[tcp + 5] = 0;
+    frame[tcp + 6] = 0x03;
+    frame[tcp + 7] = 0xe8;
+    frame[tcp + 8] = 0;    /* ack = 0x000007d0 */
+    frame[tcp + 9] = 0;
+    frame[tcp + 10] = 0x07;
+    frame[tcp + 11] = 0xd0;
+    frame[tcp + 12] = 0x50;
+    frame[tcp + 13] = 0x18; /* PSH|ACK */
+    for (i = 0; i < payload_len; i++) {
+        frame[tcp + l4 + i] = payload[i];
+    }
+    return total;
+}
+
 /* Check one queued TX frame: L3 IPv4+TCP (20+20 bytes of header).
  * expect_prefix: seqovl pattern must be prepended and seq shifted by ovl. */
 static void check_tx_segment(const rv_engine *engine, size_t idx,
@@ -608,27 +653,321 @@ int main(void)
                               "quic fake: original Initial re-emitted last");
                     }
                 }
-                /* Named fake_blob resolution (zapret-exact m_split uses
-                 * `fake_blob = google_ch`): the capture must come from the
+                /* Named fake_blob resolution (zapret-exact alt11_split uses
+                 * `fake_blob = google_ch`): the pattern must come from the
                  * real file, not from the generated fallback payload. */
                 {
-                    rv_compiled_profile *m_split =
-                        find_profile_by_name(engine, "m_split");
+                    rv_compiled_profile *split_blob =
+                        find_profile_by_name(engine, "alt11_split");
 
-                    check(m_split != NULL,
-                          "blob: [profile.m_split] present");
-                    check(m_split != NULL &&
-                              m_split->fake_payload_from_file == 1,
+                    check(split_blob != NULL,
+                          "blob: [profile.alt11_split] present");
+                    check(split_blob != NULL &&
+                              split_blob->fake_payload_from_file == 1,
                           "blob: named fake_blob loaded from file");
-                    check(m_split != NULL &&
-                              m_split->fake_payload_len == 1565,
+                    check(split_blob != NULL &&
+                              split_blob->fake_payload_len == 1565,
                           "blob: captured ClientHello is 1565 bytes");
-                    check(m_split != NULL &&
-                              m_split->seqovl_pattern_fake == 1,
+                    check(split_blob != NULL &&
+                              split_blob->seqovl_pattern_fake == 1,
                           "blob: seqovl_pattern=fake enabled");
                 }
                 rv_engine_destroy(engine);
             }
+        }
+        rv_config_free(&cfg);
+        rv_log_shutdown();
+    }
+
+    /* ---- ALT11: split position markers + explicit plan ---- */
+    {
+        uint8_t hello[1024];
+        rv_tls_info tls;
+        size_t hello_len;
+        size_t positions[RV_MAX_SEGMENTS];
+        int n;
+
+        hello_len = build_tls_client_hello("www.youtube.com", hello,
+                                           sizeof(hello));
+        check(hello_len > 0 &&
+                  rv_tls_parse_client_hello(hello, hello_len, &tls) == 1 &&
+                  tls.has_sni && strcmp(tls.sni, "www.youtube.com") == 0,
+              "positions: synthetic ClientHello parses");
+
+        memset(&p, 0, sizeof(p));
+        rv_strlcpy(p.split_positions, sizeof(p.split_positions),
+                   "sld,sld+3,endhost-1");
+        n = resolve_split_positions(&p, &tls, hello_len, positions,
+                                    RV_MAX_SEGMENTS - 1);
+        check(sni_sld_offset("www.youtube.com") == 4 &&
+                  sni_sld_offset("youtube.com") == 0,
+              "positions: sld offset helper (www.youtube.com -> 4)");
+        check(n == 3, "positions: three markers resolve");
+        check(n == 3 &&
+                  positions[0] == tls.sni_offset + 4 &&
+                  positions[1] == positions[0] + 3 &&
+                  positions[2] == tls.sni_offset + tls.sni_len - 1,
+              "positions: sld/sld+3/endhost-1 offsets");
+        check(n == 3 && positions[0] < positions[1] &&
+                  positions[1] < positions[2],
+              "positions: sorted ascending");
+
+        rv_strlcpy(p.split_positions, sizeof(p.split_positions),
+                   "sld,sld,midsld");
+        n = resolve_split_positions(&p, &tls, hello_len, positions,
+                                    RV_MAX_SEGMENTS - 1);
+        check(n == 2, "positions: duplicates deduped");
+        rv_strlcpy(p.split_positions, sizeof(p.split_positions),
+                   "50,10,10");
+        n = resolve_split_positions(&p, &tls, hello_len, positions,
+                                    RV_MAX_SEGMENTS - 1);
+        check(n == 2 && positions[0] == 10 && positions[1] == 50,
+              "positions: numeric markers sorted/deduped");
+
+        /* 4 segments at explicit positions, normal and reverse order. */
+        {
+            static const size_t pos[3] = { 100, 200, 300 };
+            rv_tcp_plan pp;
+
+            memset(&p, 0, sizeof(p));
+            p.psh_mode = 1;
+            p.ack_mode = 2;
+            p.ack_delta = 7;
+            p.badseq_delta = 50;
+            p.ip_id_zero = 1;
+            p.seqovl = 40;
+            check(build_tcp_plan_positions(&p, pos, 3, 1000, &pp) == 0 &&
+                      pp.count == 4,
+                  "positions plan: four segments built");
+            check(pp.count == 4 && pp.start[0] == 0 && pp.end[0] == 100 &&
+                      pp.start[1] == 100 && pp.end[1] == 200 &&
+                      pp.start[2] == 200 && pp.end[2] == 300 &&
+                      pp.start[3] == 300 && pp.end[3] == 1000,
+                  "positions plan: boundaries 0,100,200,300,1000");
+            check(pp.count == 4 && pp.ovl_len == 40 && pp.ip_id_zero == 1 &&
+                      pp.psh_mode == 1 && pp.ack_mode == 2 && pp.ack_delta == 7 &&
+                      pp.badseq_delta == 50,
+                  "positions plan: seqovl/ip_id/psh/ack carried");
+
+            p.split_reverse = 1;
+            check(build_tcp_plan_positions(&p, pos, 3, 1000, &pp) == 0 &&
+                      pp.count == 4 && pp.logical[0] == 3 &&
+                      pp.logical[1] == 2 && pp.logical[2] == 1 &&
+                      pp.logical[3] == 0 && pp.start[0] == 300 &&
+                      pp.end[0] == 1000,
+                  "positions plan: reverse emission order");
+        }
+    }
+
+    /* ---- ALT11: real pipeline from zapret-exact.conf ---- */
+    {
+        rv_config cfg;
+        char err[256] = {0};
+        rv_engine *engine;
+        rv_compiled_profile *pipeline;
+        uint8_t hello[1024];
+        uint8_t frame[2048];
+        rv_tls_info tls;
+        rv_packet pkt;
+        rv_flow_key key;
+        rv_tracker_view view;
+        size_t hello_len;
+        size_t frame_len;
+        size_t total = 0;
+        size_t i;
+        int l7;
+
+        rv_config_defaults(&cfg);
+        rv_log_init(RV_LOG_ERROR, 0, "split_plan_test");
+        check(rv_config_load(&cfg, "etc/presets/zapret-exact.conf", 1) == 0 &&
+                  rv_config_validate(&cfg) == 0,
+              "alt11: zapret-exact preset loads/validates");
+        engine = rv_engine_create_offline(&cfg, "etc/presets", err,
+                                          sizeof(err));
+        check(engine != NULL, "alt11: offline engine compiles");
+        if (engine != NULL) {
+            rv_compiled_profile *zero4 =
+                find_profile_by_name(engine, "alt11_zero4");
+            rv_compiled_profile *tlsfake =
+                find_profile_by_name(engine, "alt11_tls");
+            rv_compiled_profile *splitp =
+                find_profile_by_name(engine, "alt11_split");
+
+            pipeline = find_profile_by_name(engine, "youtube_alt11");
+            check(pipeline != NULL && pipeline->step_count == 3 &&
+                      pipeline->is_step == 0,
+                  "alt11: pipeline with three steps");
+            check(zero4 != NULL && zero4->is_step == 1 &&
+                      tlsfake != NULL && tlsfake->is_step == 1 &&
+                      splitp != NULL && splitp->is_step == 1,
+                  "alt11: step profiles flagged is_step");
+            check(splitp != NULL && splitp->split_positions[0] != '\0',
+                  "alt11: split_positions parsed from config");
+            check(splitp != NULL && splitp->fake_payload_from_file == 1 &&
+                      splitp->seqovl_pattern_fake == 1,
+                  "alt11: split pattern blob loaded");
+
+            hello_len = build_tls_client_hello("youtubei.googleapis.com",
+                                               hello, sizeof(hello));
+            check(hello_len > 0 &&
+                      rv_tls_parse_client_hello(hello, hello_len, &tls) == 1,
+                  "alt11: routed ClientHello builds/parses");
+            frame_len = build_tcp_payload_frame(frame, sizeof(frame), hello,
+                                                hello_len);
+            check(frame_len > 0 &&
+                      rv_packet_parse(&pkt, frame, frame_len) == 1,
+                  "alt11: synthetic TCP frame parses");
+            l7 = (int)detect_packet_l7(&pkt, frame, NULL, 0);
+            check(find_profile(engine, &pkt, NULL, (unsigned)l7,
+                               tls.sni) == pipeline,
+                  "alt11: route selects the pipeline, not a step");
+            check(profile_matches(zero4, &pkt, (unsigned)l7, tls.sni) == 0 &&
+                      profile_matches(tlsfake, &pkt, (unsigned)l7,
+                                      tls.sni) == 0 &&
+                      profile_matches(splitp, &pkt, (unsigned)l7,
+                                      tls.sni) == 0,
+                  "alt11: step profiles are not selectable");
+            {
+                /* A non-routed SNI must fall back to base, never to a step. */
+                uint8_t other[1024];
+                uint8_t oframe[2048];
+                rv_tls_info otls;
+                rv_packet opkt;
+                size_t olen = build_tls_client_hello("other.example", other,
+                                                     sizeof(other));
+                size_t oflen = build_tcp_payload_frame(oframe, sizeof(oframe),
+                                                       other, olen);
+                rv_compiled_profile *picked = NULL;
+
+                if (olen > 0 && oflen > 0 &&
+                    rv_tls_parse_client_hello(other, olen, &otls) == 1 &&
+                    rv_packet_parse(&opkt, oframe, oflen) == 1) {
+                    int ol7 = (int)detect_packet_l7(&opkt, oframe, NULL, 0);
+
+                    picked = find_profile(engine, &opkt, NULL,
+                                          (unsigned)ol7, otls.sni);
+                }
+                check(picked != NULL && strcmp(picked->name, "base") == 0,
+                      "alt11: unrouted SNI selects base, not a step");
+            }
+
+            /* Execute the three steps in order on one flow. */
+            memset(&view, 0, sizeof(view));
+            view.profile_index = -1;
+            fill_flow_key(&key, &pkt);
+            engine->tx_count = 0;
+            check(apply_tcp_pipeline_step(engine, zero4, &key, &view, frame,
+                                          frame_len, &pkt) == 1 &&
+                      engine->tx_count == 7,
+                  "alt11: step1 emits 7 zero4 fakes");
+            check(apply_tcp_pipeline_step(engine, tlsfake, &key, &view, frame,
+                                          frame_len, &pkt) == 1 &&
+                      engine->tx_count == 13,
+                  "alt11: step2 emits 6 TLS fakes");
+            check(apply_tcp_pipeline_step(engine, splitp, &key, &view, frame,
+                                          frame_len, &pkt) == 1 &&
+                      engine->tx_count == 17,
+                  "alt11: step3 emits 4 split segments (17 total)");
+            total = engine->tx_count;
+
+            /* Step 1: 7 zero4 fakes, seq-10000, ack-66000, ip_id=0. */
+            {
+                int ok = 1;
+
+                for (i = 0; i < 7 && i < total; i++) {
+                    const uint8_t *f = engine->tx_frames[i].data;
+                    size_t len = engine->tx_frames[i].len;
+
+                    if (len != 20 + 20 + 4 ||
+                        be32(f + 24) != (uint32_t)(1000 - 10000) ||
+                        be32(f + 28) != (uint32_t)(2000 - 66000) ||
+                        be16(f + 4) != 0 || f[40] != 0 || f[41] != 0 ||
+                        f[42] != 0 || f[43] != 0) {
+                        ok = 0;
+                    }
+                }
+                check(ok, "alt11: zero4 fakes len/seq/ack/ip_id");
+            }
+            /* Step 2: 6 generated TLS ClientHello fakes, benign SNI. */
+            {
+                int ok = total >= 13;
+
+                for (i = 7; i < 13 && i < total; i++) {
+                    const uint8_t *f = engine->tx_frames[i].data;
+                    size_t len = engine->tx_frames[i].len;
+                    rv_tls_info fi;
+
+                    if (len < 40 ||
+                        be32(f + 24) != (uint32_t)(1000 - 10000) ||
+                        be32(f + 28) != (uint32_t)(2000 - 66000) ||
+                        be16(f + 4) != 0 ||
+                        rv_tls_parse_client_hello(f + 40, len - 40,
+                                                  &fi) != 1 ||
+                        !fi.has_sni ||
+                        strcmp(fi.sni, "www.google.com") != 0) {
+                        ok = 0;
+                    }
+                }
+                check(ok, "alt11: TLS fakes with sni=www.google.com");
+            }
+            /* Step 3: 4 split segments at sld,sld+3,endhost-1, ip_id=0,
+             * first segment carries the seqovl prefix and seq-ovl. */
+            if (total == 17) {
+                size_t seg_pos[RV_MAX_SEGMENTS];
+                rv_tls_info stls;
+                int sn = 0;
+                int ok = 1;
+                size_t seg_lens[4];
+                size_t starts[4];
+
+                (void)rv_tls_parse_client_hello(frame + pkt.payload_off,
+                                                pkt.payload_len, &stls);
+                sn = resolve_split_positions(splitp, &stls, pkt.payload_len,
+                                             seg_pos, RV_MAX_SEGMENTS - 1);
+                check(sn == 3, "alt11: split positions resolve in pipeline");
+                starts[0] = 0;
+                starts[1] = sn == 3 ? seg_pos[0] : 0;
+                starts[2] = sn == 3 ? seg_pos[1] : 0;
+                starts[3] = sn == 3 ? seg_pos[2] : 0;
+                seg_lens[0] = (sn == 3 ? seg_pos[0] : 0) + 600;
+                seg_lens[1] = sn == 3 ? seg_pos[1] - seg_pos[0] : 0;
+                seg_lens[2] = sn == 3 ? seg_pos[2] - seg_pos[1] : 0;
+                seg_lens[3] = sn == 3 ? pkt.payload_len - seg_pos[2] : 0;
+                for (i = 13; i < 17; i++) {
+                    const uint8_t *f = engine->tx_frames[i].data;
+                    size_t len = engine->tx_frames[i].len;
+                    uint32_t want_seq = 1000u + (uint32_t)starts[i - 13];
+
+                    if (i == 13) {
+                        want_seq -= 600u;
+                    }
+                    if (len != 40 + seg_lens[i - 13] ||
+                        be32(f + 24) != want_seq ||
+                        be16(f + 4) != 0) {
+                        ok = 0;
+                    }
+                }
+                check(ok, "alt11: split segments lengths/seq/ip_id");
+            }
+
+            /* Full engine path: one aggregated action, flushed once, and the
+             * second ClientHello is not re-processed. */
+            engine->tx_count = 0;
+            check(rv_engine_on_packet(engine, &pkt, frame, frame_len) ==
+                      RV_FLOW_DISPOSITION_CAPTURE,
+                  "alt11: pipeline returns CAPTURE");
+            {
+                rv_engine_stats st;
+
+                rv_engine_get_stats(engine, &st);
+                check(st.injected_frames == 17,
+                      "alt11: 17 frames injected via rv_engine_on_packet");
+                (void)rv_engine_on_packet(engine, &pkt, frame, frame_len);
+                rv_engine_get_stats(engine, &st);
+                check(st.injected_frames == 17,
+                      "alt11: handled flag set once (no re-emit)");
+            }
+            rv_engine_destroy(engine);
         }
         rv_config_free(&cfg);
         rv_log_shutdown();

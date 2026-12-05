@@ -309,3 +309,381 @@ int send_seqovl_fake_prefix(rv_engine *engine,
               profile->name, n, n);
     return 0;
 }
+
+/* ---------------------------------------------------------------------- */
+/* ALT11: explicit split positions (sld, sld+3, endhost-1, midsld, N)     */
+/* ---------------------------------------------------------------------- */
+
+/* Start of the second-level domain inside a hostname:
+ * "www.youtube.com" -> 4 ("youtube"), "youtube.com" -> 0. */
+size_t sni_sld_offset(const char *host)
+{
+    const char *labels[8];
+    size_t count = 0;
+    const char *p = host;
+
+    if (host == NULL || *host == '\0') {
+        return 0;
+    }
+    labels[count++] = p;
+    while (*p != '\0' && count < 8) {
+        if (*p == '.') {
+            labels[count++] = p + 1;
+        }
+        p++;
+    }
+    if (count < 2) {
+        return 0;
+    }
+    return (size_t)(labels[count - 2] - host);
+}
+
+/*
+ * Resolve one marker to an absolute payload offset.  Supported forms:
+ *   N           absolute byte offset
+ *   sld[+N]     start of the second-level domain
+ *   sld-N       N bytes before it
+ *   endhost     one past the SNI host_name
+ *   endhost-N   N bytes before the end of the SNI host_name
+ *   midsld      middle of the second-level domain
+ * The result is clamped to [1, payload_len - 1].
+ */
+static int split_marker_parse(const char *token, const rv_tls_info *tls,
+                              size_t payload_len, size_t *out)
+{
+    char name[32];
+    const char *p = token;
+    size_t name_len = 0;
+    long delta = 0;
+    int sign = 0;
+    long value;
+
+    if (token == NULL || out == NULL || payload_len < 2) {
+        return -1;
+    }
+    while (*p != '\0' && *p != '+' && *p != '-') {
+        if (name_len + 1 >= sizeof(name)) {
+            return -1;
+        }
+        name[name_len++] = *p++;
+    }
+    name[name_len] = '\0';
+    if (*p == '+' || *p == '-') {
+        char *end = NULL;
+
+        sign = (*p == '-') ? -1 : 1;
+        delta = strtol(p + 1, &end, 10);
+        if (end == p + 1 || *end != '\0' || sign == 0) {
+            return -1;
+        }
+    }
+    if (strcmp(name, "sld") == 0) {
+        if (tls == NULL || !tls->has_sni || tls->sni[0] == '\0') {
+            return -1;
+        }
+        value = (long)tls->sni_offset + (long)sni_sld_offset(tls->sni);
+    } else if (strcmp(name, "endhost") == 0) {
+        if (tls == NULL || !tls->has_sni || tls->sni_len == 0) {
+            return -1;
+        }
+        value = (long)tls->sni_offset + (long)tls->sni_len;
+    } else if (strcmp(name, "midsld") == 0) {
+        if (tls == NULL || !tls->has_sni || tls->sni[0] == '\0') {
+            return -1;
+        }
+        value = (long)tls->sni_offset + (long)sni_midsld_offset(tls->sni);
+    } else {
+        char *end = NULL;
+
+        if (sign != 0) {
+            return -1; /* "123+4" is not a marker */
+        }
+        value = strtol(name, &end, 10);
+        if (end == name || *end != '\0') {
+            return -1;
+        }
+    }
+    value += sign * delta;
+    if (value < 1) {
+        value = 1;
+    }
+    if ((size_t)value > payload_len - 1) {
+        value = (long)(payload_len - 1);
+    }
+    *out = (size_t)value;
+    return 0;
+}
+
+int resolve_split_positions(const rv_compiled_profile *profile,
+                            const rv_tls_info *tls, size_t payload_len,
+                            size_t *out, size_t max)
+{
+    char list[RV_MAX_FILTER_SNI];
+    char *save = NULL;
+    char *token;
+    size_t n = 0;
+    size_t i;
+    size_t j;
+
+    if (profile == NULL || out == NULL || payload_len < 2 || max == 0) {
+        return -1;
+    }
+    if (profile->split_positions[0] == '\0') {
+        return -1;
+    }
+    if (max > RV_MAX_SEGMENTS - 1) {
+        max = RV_MAX_SEGMENTS - 1;
+    }
+    rv_strlcpy(list, sizeof(list), profile->split_positions);
+    for (token = strtok_r(list, ",", &save); token != NULL;
+         token = strtok_r(NULL, ",", &save)) {
+        size_t pos;
+
+        token = rv_trim(token);
+        if (*token == '\0') {
+            continue;
+        }
+        if (split_marker_parse(token, tls, payload_len, &pos) < 0) {
+            continue;
+        }
+        if (n >= max) {
+            return -1; /* more markers than segments allow */
+        }
+        out[n++] = pos;
+    }
+    if (n == 0) {
+        return -1;
+    }
+    /* Sort ascending and drop duplicates (clamping may collapse markers). */
+    for (i = 1; i < n; i++) {
+        size_t key = out[i];
+
+        j = i;
+        while (j > 0 && out[j - 1] > key) {
+            out[j] = out[j - 1];
+            j--;
+        }
+        out[j] = key;
+    }
+    {
+        size_t w = 1;
+
+        for (i = 1; i < n; i++) {
+            if (out[i] != out[w - 1]) {
+                out[w++] = out[i];
+            }
+        }
+        n = w;
+    }
+    return (int)n;
+}
+
+/* Plan header for build_tcp_plan_positions().  Deliberately separate from
+ * build_tcp_plan() so the legacy single-position path stays byte-identical. */
+static void plan_positions_init(rv_tcp_plan *plan,
+                                const rv_compiled_profile *profile)
+{
+    memset(plan, 0, sizeof(*plan));
+    plan->psh_mode = profile->psh_mode;
+    plan->ack_mode = profile->ack_mode;
+    plan->ack_delta = profile->ack_delta;
+    plan->badseq_delta = profile->badseq_delta;
+    plan->ip_id_zero = profile->ip_id_zero;
+    plan->ovl_len = 0;
+    plan->ovl_pat = NULL;
+    plan->ovl_pat_len = 0;
+    if (profile->seqovl > 0) {
+        plan->ovl_len = (size_t)profile->seqovl;
+        if (profile->seqovl_pattern_fake && profile->fake_payload != NULL &&
+            profile->fake_payload_len > 0) {
+            plan->ovl_pat = profile->fake_payload;
+            plan->ovl_pat_len = profile->fake_payload_len;
+        }
+    }
+}
+
+int build_tcp_plan_positions(const rv_compiled_profile *profile,
+                             const size_t *positions, size_t n,
+                             size_t payload_len, rv_tcp_plan *plan)
+{
+    size_t boundaries[RV_MAX_SEGMENTS + 1];
+    size_t segments;
+    size_t i;
+    size_t step;
+
+    if (profile == NULL || plan == NULL || positions == NULL ||
+        payload_len < 2 || n < 1 || n > RV_MAX_SEGMENTS - 1) {
+        return -1;
+    }
+    plan_positions_init(plan, profile);
+    boundaries[0] = 0;
+    for (i = 0; i < n; i++) {
+        if (positions[i] == 0 || positions[i] >= payload_len) {
+            return -1;
+        }
+        if (i > 0 && positions[i] <= positions[i - 1]) {
+            return -1;
+        }
+        boundaries[i + 1] = positions[i];
+    }
+    segments = n + 1;
+    boundaries[segments] = payload_len;
+    for (step = 0; step < segments; step++) {
+        size_t start;
+        size_t end;
+
+        if (profile->split_order_len > 0) {
+            i = profile->split_order[step % (size_t)profile->split_order_len];
+            if (i >= segments) {
+                i = segments - 1;
+            }
+        } else {
+            i = profile->split_reverse ? (segments - 1 - step) : step;
+        }
+        start = boundaries[i];
+        end = boundaries[i + 1];
+        plan->start[plan->count] = start;
+        plan->end[plan->count] = end;
+        plan->logical[plan->count] = i;
+        plan->count++;
+    }
+    return 0;
+}
+
+int send_tcp_splits_positions(rv_engine *engine,
+                              const rv_compiled_profile *profile,
+                              const size_t *positions, size_t n,
+                              const uint8_t *frame, size_t frame_len,
+                              const rv_packet *pkt)
+{
+    rv_tcp_plan plan;
+
+    if (build_tcp_plan_positions(profile, positions, n, pkt->payload_len,
+                                 &plan) < 0) {
+        return -1;
+    }
+    return emit_tcp_plan(engine, &plan, 0, plan.count, frame, frame_len, pkt);
+}
+
+/*
+ * Split position for a MULTISPLIT pipeline step without explicit positions.
+ * Mirrors the SNI-aware part of apply_tcp_strategy() so pipeline helper
+ * profiles (midsld/pos=2/...) keep their historical behaviour.
+ */
+static size_t pipeline_split_position(const rv_compiled_profile *profile,
+                                      const rv_tls_info *tls,
+                                      size_t payload_len)
+{
+    size_t split_pos = (size_t)profile->split_pos;
+
+    if (split_pos == 0) {
+        split_pos = 1;
+    }
+    if (tls != NULL && tls->has_sni && tls->sni_len > 0 &&
+        tls->sni_offset < payload_len) {
+        size_t candidate = 0;
+
+        switch (profile->split_sni_mode) {
+        case 1:
+            candidate = tls->sni_offset;
+            break;
+        case 2:
+            candidate = tls->sni_offset + (tls->sni_len + 1) / 2;
+            break;
+        case 3:
+            candidate = tls->sni_offset + tls->sni_len;
+            break;
+        case 4:
+            candidate = tls->sni_offset + sni_midsld_offset(tls->sni);
+            break;
+        default:
+            break;
+        }
+        if (candidate > 0 && candidate < payload_len) {
+            split_pos = candidate;
+        }
+    }
+    if (profile->split_sni_mode == 0 && profile->split_reverse &&
+        split_pos < 5 && payload_len > 5) {
+        split_pos = 5;
+    }
+    if (split_pos < 1) {
+        split_pos = 1;
+    }
+    if (split_pos >= payload_len) {
+        split_pos = payload_len - 1;
+    }
+    return split_pos;
+}
+
+int apply_tcp_pipeline_step(rv_engine *engine, rv_compiled_profile *profile,
+                            const rv_flow_key *key, rv_tracker_view *view,
+                            const uint8_t *frame, size_t frame_len,
+                            const rv_packet *pkt)
+{
+    const uint8_t *payload;
+    rv_tls_info tls;
+    size_t tx_before;
+
+    (void)key;
+    if (engine == NULL || profile == NULL || view == NULL || pkt == NULL ||
+        frame == NULL) {
+        return -1;
+    }
+    if (pkt->proto != IPPROTO_TCP || pkt->payload_len == 0 ||
+        pkt->payload_off > frame_len ||
+        pkt->payload_off + pkt->payload_len > frame_len) {
+        return 0;
+    }
+    /* Pipeline steps run exactly once per flow, on the first ClientHello. */
+    if (view->handled) {
+        return 0;
+    }
+    payload = frame + pkt->payload_off;
+    memset(&tls, 0, sizeof(tls));
+    if (rv_tls_parse_client_hello(payload, pkt->payload_len, &tls) != 1 &&
+        !rv_l7_tls_clienthello_start(payload, pkt->payload_len)) {
+        return 0;
+    }
+    tx_before = engine->tx_count;
+    switch (profile->strategy) {
+    case RV_STRATEGY_FAKE:
+        if (send_tcp_fakes(engine, profile, frame, frame_len, pkt) < 0) {
+            return -1;
+        }
+        break;
+    case RV_STRATEGY_MULTISPLIT:
+        if (profile->split_positions[0] != '\0') {
+            size_t positions[RV_MAX_SEGMENTS];
+            int n = resolve_split_positions(profile, &tls, pkt->payload_len,
+                                            positions, RV_MAX_SEGMENTS - 1);
+
+            if (n < 1) {
+                LOG_WARN("pipeline step '%s': cannot resolve split_positions "
+                         "'%s'", profile->name, profile->split_positions);
+                return -1;
+            }
+            if (send_tcp_splits_positions(engine, profile, positions,
+                                          (size_t)n, frame, frame_len,
+                                          pkt) < 0) {
+                return -1;
+            }
+        } else {
+            size_t split_pos = pipeline_split_position(profile, &tls,
+                                                       pkt->payload_len);
+
+            if (send_tcp_splits(engine, profile, split_pos, frame, frame_len,
+                                pkt) < 0) {
+                return -1;
+            }
+        }
+        break;
+    case RV_STRATEGY_NONE:
+        return 0;
+    default:
+        LOG_DEBUG("pipeline step '%s': strategy unsupported in pipelines, "
+                  "skipped", profile->name);
+        return 0;
+    }
+    return engine->tx_count > tx_before ? 1 : 0;
+}
