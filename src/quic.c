@@ -118,6 +118,9 @@ static int quic_initial_keys(const uint8_t *dcid, size_t dcid_len,
                              uint8_t iv[12], uint8_t hp[16])
 {
     const uint8_t *salt;
+    const char *key_label;
+    const char *iv_label;
+    const char *hp_label;
     uint8_t initial_secret[32];
     uint8_t client_secret[32];
     unsigned int len = 0;
@@ -125,8 +128,16 @@ static int quic_initial_keys(const uint8_t *dcid, size_t dcid_len,
 
     if (version == RV_QUIC_VERSION_1) {
         salt = rv_quic_salt_v1;
+        /* RFC 9001 5.1 / A.1. */
+        key_label = "quic key";
+        iv_label = "quic iv";
+        hp_label = "quic hp";
     } else if (version == RV_QUIC_VERSION_2) {
         salt = rv_quic_salt_v2;
+        /* RFC 9369 3.3.2: v2 renames the packet-protection labels. */
+        key_label = "quicv2 key";
+        iv_label = "quicv2 iv";
+        hp_label = "quicv2 hp";
     } else {
         return -1;
     }
@@ -140,11 +151,11 @@ static int quic_initial_keys(const uint8_t *dcid, size_t dcid_len,
         return -1;
     }
     label_ok = quic_hkdf_expand_label(client_secret, sizeof(client_secret),
-                                     "quic key", key, 16) == 0 &&
+                                     key_label, key, 16) == 0 &&
                quic_hkdf_expand_label(client_secret, sizeof(client_secret),
-                                      "quic iv", iv, 12) == 0 &&
+                                      iv_label, iv, 12) == 0 &&
                quic_hkdf_expand_label(client_secret, sizeof(client_secret),
-                                      "quic hp", hp, 16) == 0;
+                                      hp_label, hp, 16) == 0;
     return label_ok ? 0 : -1;
 }
 

@@ -1,4 +1,5 @@
-/* RFC 9001 Appendix A.1 key schedule and client-Initial DCID rules. */
+/* RFC 9001 Appendix A.1 / RFC 9369 Appendix A.1 key schedules and
+ * client-Initial DCID rules. */
 #include "quic.h"
 
 #include <stdio.h>
@@ -53,6 +54,25 @@ int main(void)
           "rfc A.1: client iv matches");
     check(hex_eq(hp, "9f50449e04a0e810283a1e9933adedd2", 16),
           "rfc A.1: client hp matches");
+
+    /* RFC 9369 A.1: same DCID, QUIC v2 (different salt and labels). */
+    check(rv_quic_test_initial_keys(dcid, sizeof(dcid), RV_QUIC_VERSION_2,
+                                    key, iv, hp) == 0,
+          "rfc 9369: v2 key schedule derives");
+    check(hex_eq(key, "8b1a0bc121284290a29e0971b5cd045d", 16),
+          "rfc 9369 A.1: v2 client key matches");
+    check(hex_eq(iv, "91f73e2351d8fa91660e909f", 12),
+          "rfc 9369 A.1: v2 client iv matches");
+    check(hex_eq(hp, "45b95e15235d6f45a6b19cbcb0294ba9", 16),
+          "rfc 9369 A.1: v2 client hp matches");
+
+    /* Re-derive v1 after the v2 checks: the v1 path must stay untouched. */
+    check(rv_quic_test_initial_keys(dcid, sizeof(dcid), RV_QUIC_VERSION_1,
+                                    key, iv, hp) == 0 &&
+              hex_eq(key, "1f369613dd76d5467730efcbe3b1a22d", 16) &&
+              hex_eq(iv, "fa044b2f42a3fd3b46fb255c", 12) &&
+              hex_eq(hp, "9f50449e04a0e810283a1e9933adedd2", 16),
+          "rfc A.1: v1 vectors unchanged after v2 derivation");
 
     /* The client's first Initial must carry a DCID of at least 8 bytes. */
     check(rv_quic_initial_encode_crypto(short_dcid, sizeof(short_dcid), 1,
