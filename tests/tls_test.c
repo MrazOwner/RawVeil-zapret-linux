@@ -119,6 +119,42 @@ int main(void)
           "ClientHello start detection");
 
     {
+        /* A ServerHello starts exactly like a ClientHello except for the
+         * handshake type; random data with a bogus record version must not
+         * pass either. */
+        uint8_t server_hello[6] = { 0x16, 0x03, 0x03, 0x00, 0x00, 0x02 };
+        uint8_t bad_version[6] = { 0x16, 0x03, 0x09, 0x00, 0x00, 0x01 };
+        uint8_t client_hello[6] = { 0x16, 0x03, 0x01, 0x00, 0x00, 0x01 };
+
+        check(rv_l7_tls_clienthello_start(server_hello,
+                                          sizeof(server_hello)) == 0,
+              "ServerHello is not a ClientHello start");
+        check(rv_l7_tls_clienthello_start(bad_version,
+                                          sizeof(bad_version)) == 0,
+              "non-TLS record version rejected");
+        check(rv_l7_tls_clienthello_start(client_hello,
+                                          sizeof(client_hello)) == 1,
+              "partial ClientHello start accepted");
+    }
+
+    {
+        /* RTCP control packets share the RTP version bits but are not media:
+         * their PT 200..207 has low 7 bits 72..79 (RFC 5761 reserved for
+         * RTP).  Real RTP payload types 96..127 must stay accepted, with or
+         * without the marker bit. */
+        uint8_t rtcp_sr[12] = { 0x80, 200, 0, 6, 0, 0, 0, 1, 0, 0, 0, 0 };
+        uint8_t rtp_pt96[12] = { 0x80, 96, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0 };
+        uint8_t rtp_marker[12] = { 0x80, 0xE0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0 };
+
+        check(rv_l7_is_rtp(rtcp_sr, sizeof(rtcp_sr)) == 0,
+              "RTCP SR is not RTP");
+        check(rv_l7_is_rtp(rtp_pt96, sizeof(rtp_pt96)) == 1,
+              "RTP PT 96 accepted");
+        check(rv_l7_is_rtp(rtp_marker, sizeof(rtp_marker)) == 1,
+              "RTP with marker bit accepted");
+    }
+
+    {
         uint8_t fake[512];
         int new_len;
 

@@ -81,7 +81,17 @@ static int parse_ipv6_chain(rv_packet *pkt, const uint8_t *buf, size_t len,
         size_t ext_len;
         size_t p = base + hdr;
 
-        if (hdr + 2 > l3_avail || p + 2 > len) {
+        /*
+         * Every extension header is at least 4 bytes in the captured frame
+         * (next-header byte, hdr-ext-len byte and two payload bytes), and a
+         * fragment header is 8.  Check the bytes this function actually reads
+         * before reading them: the old "+2" bound let read_be16(buf + p + 2)
+         * read 1-2 bytes past a truncated frame.
+         */
+        if (hdr + 4 > l3_avail || p + 4 > len) {
+            return -1;
+        }
+        if (next == 44 && (hdr + 8 > l3_avail || p + 8 > len)) {
             return -1;
         }
         if (next == 44) {

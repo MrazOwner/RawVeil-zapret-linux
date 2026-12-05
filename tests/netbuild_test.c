@@ -1,6 +1,8 @@
 #include "netbuild.h"
 #include <netinet/in.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
+#include <unistd.h>
 #include "packet.h"
 
 #include <stdio.h>
@@ -424,6 +426,49 @@ int main(void)
                 printf("FAIL: fragment field (MF + offset) wrong\n");
                 failures++;
             }
+        }
+    }
+
+    {
+        /*
+         * Ethernet + IPv6 with next-header 44 but only 3 captured bytes of the
+         * fragment header.  Put the exact-size frame at the end of a PROT_NONE
+         * guard page: the parser must reject it before read_be16(buf + p + 2)
+         * reads past the frame, so the pre-fix code used to fault here (and an
+         * ASan build reports stack-buffer-overflow for a plain stack copy).
+         */
+        static uint8_t stack_frame[14 + 40 + 3];
+        uint8_t *f = stack_frame;
+        void *mapping = MAP_FAILED;
+        long page = sysconf(_SC_PAGESIZE);
+        rv_packet pkt;
+
+        if (page > 0) {
+            mapping = mmap(NULL, (size_t)page * 2u, PROT_READ | PROT_WRITE,
+                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (mapping != MAP_FAILED &&
+                mprotect((uint8_t *)mapping + page, (size_t)page,
+                         PROT_NONE) == 0) {
+                f = (uint8_t *)mapping + (size_t)page - sizeof(stack_frame);
+            }
+        }
+        memset(f, 0, sizeof(stack_frame));
+        f[12] = 0x86;           /* ethertype IPv6 */
+        f[13] = 0xdd;
+        f[14] = 0x60;           /* IPv6 */
+        f[18] = 0;              /* payload length: claims a fragment header */
+        f[19] = 8;
+        f[20] = 44;             /* next header: fragment */
+        f[21] = 64;             /* hop limit */
+        f[54] = 17;             /* only 3 bytes of fragment header captured */
+        f[55] = 0;
+        f[56] = 0;
+        if (rv_packet_parse(&pkt, f, sizeof(stack_frame)) != -1) {
+            printf("FAIL: truncated IPv6 fragment header accepted\n");
+            failures++;
+        }
+        if (mapping != MAP_FAILED) {
+            (void)munmap(mapping, (size_t)page * 2u);
         }
     }
 

@@ -21,7 +21,14 @@ int rv_l7_tls_clienthello_start(const uint8_t *data, size_t len)
     if (data == NULL || len < 6) {
         return 0;
     }
-    return data[0] == 0x16 && data[1] == 0x03 && data[5] == 0x01;
+    /*
+     * Handshake record whose first message is ClientHello (type 1).  Do not
+     * require the complete record: the caller may only have the first TCP
+     * segment.  The record minor version must be a real TLS 1.x one (<= 4);
+     * without this, random application data could fake the first bytes.
+     */
+    return data[0] == 0x16 && data[1] == 0x03 && data[2] <= 0x04 &&
+           data[5] == 0x01;
 }
 
 int rv_l7_is_quic_initial(const uint8_t *data, size_t len)
@@ -50,10 +57,26 @@ int rv_l7_is_stun(const uint8_t *data, size_t len)
 
 int rv_l7_is_rtp(const uint8_t *data, size_t len)
 {
+    unsigned pt;
+
     if (data == NULL || len < 12) {
         return 0;
     }
-    return (data[0] & 0xc0u) == 0x80u;
+    if ((data[0] & 0xc0u) != 0x80u) {
+        return 0;
+    }
+    /*
+     * RTP and RTCP share the version bits; RTP is demultiplexed by the payload
+     * type on its own port, while RTCP SR/RR/SDES/BYE/APP use PT 200..207.
+     * Their low 7 bits (the marker bit masks the top one) are 72..79, which is
+     * also where RFC 5761 reserves RTP PTs, so such packets are never media
+     * RTP.  Keep real RTP payload types (96..127 for dynamic/audio) accepted.
+     */
+    pt = data[1] & 0x7fu;
+    if (pt >= 72u && pt <= 79u) {
+        return 0;
+    }
+    return 1;
 }
 
 unsigned rv_l7_detect_udp(const uint8_t *data, size_t len)
